@@ -631,9 +631,9 @@ pub fn handle_qr_key(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRespo
     )
 }
 
-/// login_token.js → /login/token（刷新登录）。
-pub fn handle_token(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
-    let date_now = now_ms();
+/// 构造 /v5/login_by_token 的请求体，返回 (body, 本次随机 AES 临时 key)。
+/// 抽成纯函数便于单测校验各字段类型（尤其 p3 必须是 hex 字符串）。
+fn build_token_refresh_body(q: &Value, date_now: i64) -> (Map<String, Value>, String) {
     let token = {
         let p = q_str(q, "token", "");
         if !p.is_empty() {
@@ -685,7 +685,11 @@ pub fn handle_token(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRespon
     };
     let mut m = Map::new();
     m.insert("dfid".into(), json!(dfid));
-    m.insert("p3".into(), json!({ "str": encrypt.0 }));
+    // p3 是 AES 密文 hex 字符串本身（见 KuGouMusicApi login_token.js：固定
+    // key/iv 时 cryptoAesEncrypt 直接返回 hex 字符串）。此前误写成
+    // {"str": hex} 对象，上游无法解密出 clienttime/token，续期一律返回
+    // 20018（token api error），导致扫码登录后永远拿不到 vip_token。
+    m.insert("p3".into(), json!(encrypt.0));
     m.insert("plat".into(), json!(1));
     m.insert("t1".into(), json!(t1));
     m.insert("t2".into(), json!(t2));
@@ -698,6 +702,13 @@ pub fn handle_token(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRespon
     // 概念版官方登录体还会带 gitversion；补上与 kugou_sdk/官方一致的字段，
     // 降低续期请求被上游按异常客户端拒绝（20018）的概率。
     m.insert("gitversion".into(), json!("5f0b7c4"));
+    (m, key)
+}
+
+/// login_token.js → /login/token（刷新登录）。
+pub fn handle_token(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
+    let date_now = now_ms();
+    let (m, key) = build_token_refresh_body(q, date_now);
     let mut res = forward(
         q, ctx, "POST", "/v5/login_by_token", Some("http://login.user.kugou.com"),
         None, Some(Value::Object(m)), "android", &[], false, false,
@@ -1964,4 +1975,54 @@ pub fn handle_qr_authorize(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, Modul
         cookie: auth.cookie,
         headers: auth.headers,
     })
+}
+
+#[cfg(test)]
+mod token_refresh_body_tests {
+    use super::*;
+
+    #[test]
+    fn p3_is_hex_string_not_object() {
+        let q = json!({
+            "token": "0123456789abcdef0123456789abcdef",
+            "userid": "1744569597",
+            "dfid": "device-dfid",
+            "KUGOU_API_GUID": "41c8f34a-4c62-e2be-f84f-4e8cbaca7098",
+            "KUGOU_API_MAC": "02:00:00:00:00:00",
+            "KUGOU_API_DEV": "2KBVPA2SJB",
+            "t1": "prev-t1-hex",
+        });
+        let (body, key) = build_token_refresh_body(&q, 1_700_000_000_000);
+        // 上游 login_token.js 在固定 key/iv 时直接返回 hex 字符串；
+        // 若误写成 {"str": hex} 对象，上游无法解密 p3，续期必回 20018。
+        let p3 = body.get("p3").expect("p3 field");
+        assert!(p3.is_string(), "p3 must be a hex string, got {p3}");
+        let p3_hex = p3.as_str().unwrap();
+        assert!(!p3_hex.is_empty());
+        assert!(p3_hex.chars().all(|c| c.is_ascii_hexdigit()));
+        // 解密 p3 应得到 {clienttime, token}
+        let plain = crate::crypto::crypto_aes_decrypt(
+            p3_hex,
+            "c24f74ca2820225badc01946dba4fdf7",
+            Some("adc01946dba4fdf7"),
+        );
+        assert_eq!(plain["token"], "0123456789abcdef0123456789abcdef");
+        assert_eq!(plain["clienttime"], 1_700_000_000);
+        // params 也是字符串，且用临时 key 能解出 {}
+        let params = body.get("params").expect("params field");
+        assert!(params.is_string());
+        assert_eq!(key.len(), 32);
+        let decrypted = crate::crypto::crypto_aes_decrypt(params.as_str().unwrap(), &key, None);
+        assert_eq!(decrypted, json!({}));
+        // 其余字段类型与上游一致
+        assert!(body.get("pk").unwrap().is_string());
+        assert!(body.get("t1").unwrap().is_string());
+        assert!(body.get("t2").unwrap().is_string());
+        assert_eq!(body.get("plat"), Some(&json!(1)));
+        assert_eq!(body.get("dev"), Some(&json!("2KBVPA2SJB")));
+        assert_eq!(body.get("gitversion"), Some(&json!("5f0b7c4")));
+        assert_eq!(body.get("userid"), Some(&json!("1744569597")));
+        assert_eq!(body.get("dfid"), Some(&json!("device-dfid")));
+        assert_eq!(body.get("clienttime_ms"), Some(&json!(1_700_000_000_000i64)));
+    }
 }
