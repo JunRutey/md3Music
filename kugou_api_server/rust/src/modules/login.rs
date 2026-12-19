@@ -2011,7 +2011,9 @@ mod token_refresh_body_tests {
         // params 也是字符串，且用临时 key 能解出 {}
         let params = body.get("params").expect("params field");
         assert!(params.is_string());
-        assert_eq!(key.len(), 32);
+        // 与上游 randomString(16).toLowerCase() 一致：临时 key 为 16 字符，
+        // 实际 AES key/iv 由它的 MD5 hex 派生。
+        assert_eq!(key.len(), 16);
         let decrypted = crate::crypto::crypto_aes_decrypt(params.as_str().unwrap(), &key, None);
         assert_eq!(decrypted, json!({}));
         // 其余字段类型与上游一致
