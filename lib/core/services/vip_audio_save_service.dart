@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../data/models/song.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
+import '../../services/kugou_api/kugou_download_quality.dart';
 import '../../services/kugou_api/kugou_models.dart';
 
 /// VIP 高品质音频落盘阶段。
@@ -60,6 +61,33 @@ class VipAudioSaveResult {
 class _VipAudioSaveFailure implements Exception {
   const _VipAudioSaveFailure(this.message);
   final String message;
+}
+
+/// 下载前的音质能力探测结果。`options` 按固定从高到低给出五档已验证音质；
+/// 只有 `selectable` 为 true 的档位可点选，未返回/不可获取的档位附原因但不可选。
+class VipDownloadOptionsResult {
+  const VipDownloadOptionsResult._({
+    required this.options,
+    this.error,
+    this.source = 'unavailable',
+  });
+
+  final List<KugouQualityOption> options;
+  final String? error;
+  final String source;
+
+  bool get ok => error == null && options.any((o) => o.selectable);
+
+  factory VipDownloadOptionsResult.success(
+    List<KugouQualityOption> options,
+    String source,
+  ) => VipDownloadOptionsResult._(options: options, source: source);
+
+  factory VipDownloadOptionsResult.failure(
+    String message, {
+    List<KugouQualityOption> options = const <KugouQualityOption>[],
+    String source = 'unavailable',
+  }) => VipDownloadOptionsResult._(options: options, error: message, source: source);
 }
 
 /// 已知可落盘的音频扩展名。
@@ -225,11 +253,13 @@ Future<File> _uniqueTargetFile(Directory dir, String fileName) async {
   throw const FileSystemException('无法生成唯一文件名');
 }
 
-/// 仅面向已有有效 VIP 权益账号的高品质音频落盘服务。
+/// 面向已有有效 VIP 权益账号的高品质音频落盘服务。
 ///
 /// 安全边界：
 /// - 没有登录态或没有 `vip_token` 时直接拒绝，不发起任何取流请求；
-/// - 只接受服务端回写为无损（FLAC）/Hi-Res/蝰蛇母带且非试听的完整音频；
+/// - 下载前先展示权益允许的档位，**必须由用户手动选择**后才取流，绝不自动取最高；
+/// - 只接受服务端判定的实际档位与所选档位完全一致且非试听的完整音频，
+///   上游降级时明确失败并保留用户重新选择权，不静默替换；
 /// - 下载走独立的干净 Dio 实例，不把本地 API 的 Authorization/酷狗 Cookie
 ///   带给 CDN；
 /// - 先写应用临时目录，成功后再交给 Android MediaStore（公共音乐库）或
@@ -312,10 +342,118 @@ class VipAudioSaveService extends ChangeNotifier {
     return VipAudioSaveResult.canceled();
   }
 
-  /// 保存当前在线歌曲的最高可用无损及以上音频。
+  /// 下载前探测当前账号对这首歌曲可获取的音质档位，不发起任何下载或取流。
   ///
+  /// 只读取 `/privilege/lite` 的 `exists/obtainable`，并将结果规范化为下载面板
+  /// 的五档选项；缺少 `obtainable` 或仅 `free_listen` 的档位不会被当成可下载。
+  /// 这里不自动勾选任何档位，选择权与开始下载都由用户显式操作。
+  Future<VipDownloadOptionsResult> loadDownloadOptions(Song song) async {
+    if (isBusy) {
+      return VipDownloadOptionsResult.failure('已有高品质音频保存任务进行中');
+    }
+    if (kIsWeb || !(Platform.isAndroid || Platform.isWindows)) {
+      return VipDownloadOptionsResult.failure('当前平台暂不支持保存高品质音频');
+    }
+    if (!song.isOnline || song.isCloud) {
+      return VipDownloadOptionsResult.failure(
+        '仅支持保存酷狗在线曲库中的歌曲（云盘/本地歌曲请直接使用原文件）',
+      );
+    }
+
+    final api = KugouApiClient();
+    String? sessionError;
+    try {
+      sessionError = await _ensureVipSession(api);
+    } catch (e) {
+      debugPrint('[VipAudioSave] 查询音质前检查登录凭证失败: $e');
+      return VipDownloadOptionsResult.failure('检查登录状态失败，请检查网络后重试');
+    }
+    if (sessionError != null) {
+      return VipDownloadOptionsResult.failure(sessionError);
+    }
+
+    Future<KugouQualityCapabilities> fetch() async {
+      final resp = await api.getPrivilegeLite(song.id, albumId: song.albumId);
+      return KugouQualityCapabilities.parse(resp, song.id);
+    }
+
+    KugouQualityCapabilities caps;
+    try {
+      caps = await fetch();
+    } catch (e) {
+      debugPrint('[VipAudioSave] 查询音质能力失败: $e');
+      return VipDownloadOptionsResult.failure('无法获取该歌曲的音质列表，请检查网络后重试');
+    }
+
+    // 与取流一致：本地缓存的 vip_token 可能已过期，导致上游把所有档位标成不可获取。
+    // 仅在没有任何可下载档位时刷新会话并重查一次，不改变用户选择与权益边界。
+    if (!caps.hasSelectable) {
+      try {
+        await api.refreshSession();
+        if (api.isLoggedIn && api.hasVipToken) {
+          caps = await fetch();
+        }
+      } catch (e) {
+        debugPrint('[VipAudioSave] 刷新会话后查询音质能力失败: $e');
+      }
+    }
+
+    if (caps.options.isEmpty) {
+      return VipDownloadOptionsResult.failure(
+        '未能获取该歌曲的音质信息（凭证可能失效或上游未返回），请刷新 VIP 凭证或稍后重试',
+        source: caps.source,
+      );
+    }
+    final options = List<KugouQualityOption>.unmodifiable(caps.downloadOptions);
+    if (!caps.hasSelectable) {
+      return VipDownloadOptionsResult.failure(
+        '上游未确认当前账号可下载的音质档位。请检查 VIP 凭证是否有效，或该歌曲的权益是否受限；不会自动替你选择或降级。',
+        options: options,
+        source: caps.source,
+      );
+    }
+    return VipDownloadOptionsResult.success(options, caps.source);
+  }
+
+  /// 确认登录与 VIP 凭证；返回 null 表示就绪，否则返回可直接展示的失败原因。
+  Future<String?> _ensureVipSession(KugouApiClient api) async {
+    await api.isLoggedInWhenReady();
+    if (!api.isLoggedIn) {
+      return '尚未登录酷狗账号，请先登录后再保存';
+    }
+    // 扫码/手机/第三方登录响应可能只返回基础 token，vip_token 需要再走
+    // /login/token 刷新获取。缺少 vip_token 时先补齐，而不是直接判定未登录。
+    if (!api.hasVipToken) {
+      await api.refreshSession();
+    }
+    if (!api.isLoggedIn) {
+      return '登录状态已失效，请重新登录后再保存';
+    }
+    if (!api.hasVipToken) {
+      return '已登录酷狗，但账号未返回 VIP 凭证。请确认该账号仍是有效酷狗 VIP，或退出后重新登录再试';
+    }
+    return null;
+  }
+
+  /// 按用户手动选择的音质保存当前在线歌曲。
+  ///
+  /// [quality] 必须由下载面板的用户选择传入；缺失或不在已验证的五档内直接拒绝，
+  /// 不会退回“自动取最高”。解析时严格校验服务端实际档位等于所选档位，不自动降级。
   /// 每次只允许一个任务；重复调用返回失败结果而不并发下载。
-  Future<VipAudioSaveResult> saveSong(Song song) async {
+  Future<VipAudioSaveResult> saveSong(Song song, {String? quality}) async {
+    final normalizedQuality = quality == null
+        ? ''
+        : KugouDownloadQuality.normalizeCode(quality);
+    final selected = normalizedQuality.isEmpty
+        ? null
+        : KugouDownloadQuality.byCode(normalizedQuality);
+    if (selected == null) {
+      return VipAudioSaveResult.failure(
+        normalizedQuality.isEmpty
+            ? '请先手动选择下载音质'
+            : '所选音质暂不支持保存，请重新选择',
+      );
+    }
     if (isBusy) {
       return VipAudioSaveResult.failure('已有高品质音频保存任务进行中');
     }
@@ -341,66 +479,68 @@ class VipAudioSaveService extends ChangeNotifier {
       _stage = VipAudioSaveStage.resolving;
     });
     final api = KugouApiClient();
-    await api.isLoggedInWhenReady();
-    if (!api.isLoggedIn) {
-      return _fail(operation, '尚未登录酷狗账号，请先登录后再保存');
+    final String? sessionError;
+    try {
+      sessionError = await _ensureVipSession(api);
+    } catch (e) {
+      debugPrint('[VipAudioSave] 检查登录凭证失败: $e');
+      if (operation != _operation) return VipAudioSaveResult.canceled();
+      return _fail(operation, '检查登录状态失败，请检查网络后重试');
     }
-    // 扫码/手机/第三方登录响应可能只返回基础 token，vip_token 需要再走
-    // /login/token 刷新获取。缺少 vip_token 时先补齐，而不是直接判定未登录。
-    if (!api.hasVipToken) {
-      await api.refreshSession();
-      if (operation != _operation) {
-        return VipAudioSaveResult.canceled();
-      }
+    if (operation != _operation) {
+      return VipAudioSaveResult.canceled();
     }
-    if (!api.isLoggedIn) {
-      return _fail(operation, '登录状态已失效，请重新登录后再保存');
-    }
-    if (!api.hasVipToken) {
-      return _fail(
-        operation,
-        '已登录酷狗，但账号未返回 VIP 凭证。请确认该账号仍是有效酷狗 VIP，或退出后重新登录再试',
-      );
+    if (sessionError != null) {
+      return _fail(operation, sessionError);
     }
     KugouPlayUrl? playUrl;
+    Future<KugouPlayUrl?> resolveSelected() =>
+        api.getSongUrlForSelectedQuality(
+          song.id,
+          quality: normalizedQuality,
+          albumId: song.albumId,
+          albumAudioId: song.albumAudioId,
+        );
     try {
-      playUrl = await api.getVipHighQualityUrl(
-        song.id,
-        albumId: song.albumId,
-        albumAudioId: song.albumAudioId,
-      );
+      playUrl = await resolveSelected();
     } catch (e) {
-      debugPrint('[VipAudioSave] 解析高品质地址失败: $e');
-      return _fail(operation, '解析高品质音频地址失败，请检查网络后重试');
+      debugPrint('[VipAudioSave] 解析所选音质地址失败: $e');
+      return _fail(operation, '解析所选音质地址失败，请检查网络后重试');
     }
     // 本地缓存的 vip_token 可能已过期：解析不到时刷新一次会话再重试。
     if (playUrl == null && operation == _operation) {
-      await api.refreshSession();
+      try {
+        await api.refreshSession();
+      } catch (e) {
+        debugPrint('[VipAudioSave] 刷新会话失败: $e');
+      }
       if (operation != _operation) {
         return VipAudioSaveResult.canceled();
       }
       if (api.isLoggedIn && api.hasVipToken) {
         try {
-          playUrl = await api.getVipHighQualityUrl(
-            song.id,
-            albumId: song.albumId,
-            albumAudioId: song.albumAudioId,
-          );
+          playUrl = await resolveSelected();
         } catch (e) {
-          debugPrint('[VipAudioSave] 刷新会话后解析高品质地址失败: $e');
+          debugPrint('[VipAudioSave] 刷新会话后解析所选音质失败: $e');
         }
       }
     }
     if (operation != _operation) {
       return VipAudioSaveResult.canceled();
     }
-    if (playUrl == null) {
+    if (playUrl == null || playUrl.url.isEmpty || playUrl.isTrial) {
       return _fail(
         operation,
-        '当前账号未取得无损及以上音质的完整音频（需要有效 VIP 权益，且该歌曲支持该音质）',
+        '当前账号未能取得所选「${selected.label}」的完整音频。请确认该歌曲提供此档位且账号具备对应权益，或重新选择其他音质。',
       );
     }
-    final qualityLabel = KugouQuality.labelOf(playUrl.quality);
+    if (KugouDownloadQuality.normalizeCode(playUrl.quality) != normalizedQuality) {
+      return _fail(
+        operation,
+        '上游实际提供的音质与所选「${selected.label}」不一致，已停止下载；请重新选择音质。',
+      );
+    }
+    final qualityLabel = selected.label;
     final cancelToken = CancelToken();
     _cancelToken = cancelToken;
     _notify(operation, () {

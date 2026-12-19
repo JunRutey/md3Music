@@ -690,27 +690,30 @@ fn song_url_new_picks_actual_quality() {
 
     // 多链接且目标档位可用 → 取该档位，音质即请求值
     let mut data = json!({
-        "url": ["u128", "u320", "uflac", "uhigh", "", "", "", "", ""],
+        "url": ["https://cdn/128", "https://cdn/320", "https://cdn/flac", "https://cdn/high", "", "", "", "", ""],
         "bitRate": 4608,
     });
     apply_quality(&mut data, "high");
-    assert_eq!(data["url"], json!("uhigh"));
+    assert_eq!(data["url"], json!("https://cdn/high"));
     assert_eq!(data["quality"], json!("high"));
+    assert_eq!(data["quality_info"]["source"], json!("index"));
+    assert_eq!(data["quality_info"]["confidence"], json!("exact"));
 
     // 多链接但目标档位为空 → 往下退到第一个非空，音质由码率反推（不能虚标 high）
     let mut data = json!({
-        "url": ["u128", "u320", "", "", "", "", "", "", ""],
+        "url": ["https://cdn/128", "https://cdn/320", "", "", "", "", "", "", ""],
         "bitRate": 320,
     });
     apply_quality(&mut data, "high");
-    assert_eq!(data["url"], json!("u320"));
+    assert_eq!(data["url"], json!("https://cdn/320"));
     assert_eq!(data["quality"], json!("320"));
+    assert_eq!(data["quality_info"]["reason"], json!("aligned_fallback_slot"));
 
     // 单链接 → 由码率反推。优先 fileSize/timeLength 反算（单位恒为 bps），
     // 样本取自真机实测：上游静默降质时会给出远小于请求音质的文件。
     // ≈1663kbps 的 flac → Hi-Res
     let mut data = json!({
-        "url": ["uflac"],
+        "url": ["https://cdn/flac"],
         "fileSize": 37219528,
         "timeLength": 179,
         "extName": "flac",
@@ -720,7 +723,7 @@ fn song_url_new_picks_actual_quality() {
 
     // ≈98kbps 的 ogg → 标准（请求 high 时不能虚标）
     let mut data = json!({
-        "url": ["uogg"],
+        "url": ["https://cdn/ogg"],
         "fileSize": 3194531,
         "timeLength": 259,
         "extName": "ogg",
@@ -730,7 +733,7 @@ fn song_url_new_picks_actual_quality() {
 
     // ≈667kbps 的 flac → 无损
     let mut data = json!({
-        "url": ["uflac"],
+        "url": ["https://cdn/flac"],
         "fileSize": 20000000,
         "timeLength": 240,
         "extName": "flac",
@@ -740,7 +743,7 @@ fn song_url_new_picks_actual_quality() {
 
     // 320kbps 的 mp3 → 高音质（有损容器不参与无损档位判定）
     let mut data = json!({
-        "url": ["u320"],
+        "url": ["https://cdn/320"],
         "fileSize": 9600000,
         "timeLength": 240,
         "extName": "mp3",
@@ -749,12 +752,12 @@ fn song_url_new_picks_actual_quality() {
     assert_eq!(data["quality"], json!("320"));
 
     // 没有时长时退回 bitRate 字段：bps 口径
-    let mut data = json!({ "url": ["uflac"], "bitRate": 1411000 });
+    let mut data = json!({ "url": ["https://cdn/flac"], "bitRate": 1411000 });
     apply_quality(&mut data, "high");
     assert_eq!(data["quality"], json!("flac"));
 
     // 没有时长时退回 bitRate 字段：kbps 口径
-    let mut data = json!({ "url": ["u128"], "bitRate": 128 });
+    let mut data = json!({ "url": ["https://cdn/128"], "bitRate": 128 });
     apply_quality(&mut data, "flac");
     assert_eq!(data["quality"], json!("128"));
 

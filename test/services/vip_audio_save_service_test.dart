@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:md3music/core/services/vip_audio_save_service.dart';
+import 'package:md3music/data/models/song.dart';
 
 void main() {
   group('VIP 高品质音频落盘文件名', () {
@@ -70,6 +71,38 @@ void main() {
       expect(mimeTypeForAudioExtension('mp3'), 'audio/mpeg');
       expect(mimeTypeForAudioExtension('m4a'), 'audio/mp4');
       expect(mimeTypeForAudioExtension('ogg'), 'audio/ogg');
+    });
+  });
+
+  group('下载必须由用户手动选择音质', () {
+    Song onlineSong() => const Song(
+      id: 'HASH-ABC',
+      title: '测试歌曲',
+      artist: '测试歌手',
+      album: '测试专辑',
+      duration: Duration(minutes: 4),
+      isOnline: true,
+    );
+
+    test('未传所选音质时直接拒绝，不自动取最高，也不进入解析/下载', () async {
+      final result = await VipAudioSaveService.instance.saveSong(onlineSong());
+      expect(result.success, isFalse);
+      expect(result.canceled, isFalse);
+      expect(result.error, contains('请先手动选择下载音质'));
+      expect(VipAudioSaveService.instance.isBusy, isFalse);
+      expect(VipAudioSaveService.instance.qualityLabel, isNull);
+    });
+
+    test('未验证/未知档位直接拒绝，不映射成更高档', () async {
+      for (final quality in ['', 'wav', 'viper_atmos', 'unknown']) {
+        final result = await VipAudioSaveService.instance.saveSong(
+          onlineSong(),
+          quality: quality,
+        );
+        expect(result.success, isFalse, reason: 'quality=$quality');
+        expect(result.error, isNotNull, reason: 'quality=$quality');
+        expect(VipAudioSaveService.instance.isBusy, isFalse);
+      }
     });
   });
 }

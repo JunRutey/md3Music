@@ -1,12 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, debugPrint;
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 
 import '../../core/services/vip_audio_save_service.dart';
 import '../../data/models/song.dart';
+import '../../services/kugou_api/kugou_download_quality.dart';
 
-/// 打开 VIP 高品质音频保存对话框；打开即开始解析并下载。
+/// 打开 VIP 音频保存对话框：先查询可用音质，必须由用户手动点选并确认后
+/// 才会发起取流与下载；打开对话框本身不会自动下载任何档位。
 Future<void> showVipAudioSaveDialog(
   BuildContext context, {
   required Song song,
@@ -28,20 +30,68 @@ class VipAudioSaveDialog extends StatefulWidget {
 
 class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
   final VipAudioSaveService _service = VipAudioSaveService.instance;
-  bool _started = false;
+  bool _loadingOptions = true;
+  String? _optionsError;
+  List<KugouQualityOption> _options = const <KugouQualityOption>[];
+  String? _selectedQuality;
+  bool _flowStarted = false;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _started) return;
-      _started = true;
-      unawaited(_service.saveSong(widget.song));
+      if (mounted) unawaited(_loadOptions());
     });
   }
 
+  Future<void> _loadOptions() async {
+    final generation = ++_loadGeneration;
+    setState(() {
+      _loadingOptions = true;
+      _optionsError = null;
+      _selectedQuality = null;
+      _flowStarted = false;
+    });
+    VipDownloadOptionsResult result;
+    try {
+      result = await _service.loadDownloadOptions(widget.song);
+    } catch (e) {
+      debugPrint('[VipAudioSave] 加载音质列表失败: $e');
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _loadingOptions = false;
+        _options = const <KugouQualityOption>[];
+        _optionsError = '加载音质列表失败，请检查网络后重试';
+      });
+      return;
+    }
+    if (!mounted || generation != _loadGeneration) return;
+    setState(() {
+      _loadingOptions = false;
+      _options = result.options;
+      _optionsError = result.error;
+    });
+  }
+
+  void _startDownload() {
+    final quality = _selectedQuality;
+    if (quality == null || _loadingOptions || _optionsError != null) return;
+    setState(() => _flowStarted = true);
+    unawaited(_service.saveSong(widget.song, quality: quality));
+  }
+
   void _retry() {
-    unawaited(_service.saveSong(widget.song));
+    final quality = _selectedQuality;
+    if (quality == null) return;
+    setState(() => _flowStarted = true);
+    unawaited(_service.saveSong(widget.song, quality: quality));
+  }
+
+  String _selectedLabel() {
+    final code = _selectedQuality;
+    if (code == null) return '所选音质';
+    return KugouDownloadQuality.byCode(code)?.label ?? code;
   }
 
   static String _formatBytes(int bytes) {
@@ -65,6 +115,7 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
         final bool busy = _service.isBusy;
         final bool belongsToThisSong =
             _service.songId == null || _service.songId == widget.song.id;
+        final bool choosing = !_flowStarted;
         return PopScope(
           canPop: !busy,
           child: Dialog(
@@ -72,20 +123,26 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
               borderRadius: BorderRadius.circular(28),
             ),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+              constraints: BoxConstraints(
+                maxWidth: 460,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(22, 20, 22, 16),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.high_quality_outlined, color: cs.primary),
+                        Icon(
+                          choosing ? Icons.high_quality_outlined : Icons.save_alt_rounded,
+                          color: cs.primary,
+                        ),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            '保存高品质音频',
+                            choosing ? '选择下载音质' : '保存音频',
                             style: tt.titleMedium?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
@@ -117,32 +174,12 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
                         '当前有其他音频正在保存，请稍候再试。',
                         style: tt.bodyMedium,
                       )
+                    else if (choosing)
+                      _buildPicker(tt, cs)
                     else
-                      _buildStage(context, stage, tt, cs),
+                      _buildStage(stage, tt, cs),
                     const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        if (busy && stage != VipAudioSaveStage.publishing)
-                          TextButton(
-                            onPressed: _service.cancel,
-                            child: const Text('取消'),
-                          ),
-                        if (!busy) ...[
-                          if (stage == VipAudioSaveStage.failed ||
-                              stage == VipAudioSaveStage.canceled)
-                            TextButton(
-                              onPressed: _retry,
-                              child: const Text('重试'),
-                            ),
-                          const SizedBox(width: 8),
-                          FilledButton(
-                            onPressed: () => Navigator.of(context).pop(),
-                            child: const Text('完成'),
-                          ),
-                        ],
-                      ],
-                    ),
+                    _buildActions(context, choosing, busy, stage),
                   ],
                 ),
               ),
@@ -153,12 +190,219 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
     );
   }
 
-  Widget _buildStage(
+  Widget _buildPicker(TextTheme tt, ColorScheme cs) {
+    if (_loadingOptions) {
+      return Row(
+        children: [
+          const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text('正在核对账号权益并查询本歌曲可用音质…', style: tt.bodyMedium),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '请选择本次要下载的档位。不会自动取最高档；点「开始下载」之前不会取流或下载。',
+          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+        ),
+        if (_optionsError != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: cs.errorContainer.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.error_outline_rounded, color: cs.error, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _optionsError!,
+                    style: tt.bodySmall?.copyWith(color: cs.error),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        for (final option in _options)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _buildOptionTile(option, tt, cs),
+          ),
+        if (_optionsError == null && _options.every((o) => !o.selectable)) ...[
+          const SizedBox(height: 4),
+          Text(
+            '当前没有可点选的音质档位，请重试查询或检查账号凭证。',
+            style: tt.bodySmall?.copyWith(color: cs.error),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildOptionTile(KugouQualityOption option, TextTheme tt, ColorScheme cs) {
+    final spec = KugouDownloadQuality.byCode(option.quality);
+    final label = spec?.label ?? option.label;
+    final selectable = option.selectable && spec != null;
+    final selected = selectable && _selectedQuality == option.quality;
+    final detail = option.detailText;
+    final foreground = selectable ? cs.onSurface : cs.onSurfaceVariant;
+    return Material(
+      color: selectable
+          ? (selected ? cs.primaryContainer : cs.surfaceContainerLow)
+          : cs.surfaceContainerLowest.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey<String>('vip-download-quality-${option.quality}'),
+        borderRadius: BorderRadius.circular(16),
+        onTap: selectable
+            ? () => setState(() => _selectedQuality = option.quality)
+            : null,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected
+                  ? cs.primary
+                  : (selectable ? cs.outlineVariant : cs.outlineVariant.withValues(alpha: 0.45)),
+              width: selected ? 1.6 : 1,
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  !selectable
+                      ? Icons.lock_outline_rounded
+                      : selected
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                  size: 21,
+                  color: selected ? cs.primary : (selectable ? cs.onSurfaceVariant : cs.outline),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: tt.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: foreground,
+                            ),
+                          ),
+                        ),
+                        if (detail != null && selectable) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            detail,
+                            style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      selectable ? (spec?.description ?? '') : option.statusText,
+                      style: tt.bodySmall?.copyWith(
+                        color: selectable ? cs.onSurfaceVariant : cs.outline,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActions(
     BuildContext context,
+    bool choosing,
+    bool busy,
     VipAudioSaveStage stage,
-    TextTheme tt,
-    ColorScheme cs,
   ) {
+    if (choosing) {
+      return Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          if (!_loadingOptions && _optionsError != null)
+            TextButton(
+              onPressed: () => unawaited(_loadOptions()),
+              child: const Text('重试查询'),
+            ),
+          FilledButton(
+            key: const ValueKey<String>('vip-download-start'),
+            onPressed: _loadingOptions || _optionsError != null || _selectedQuality == null
+                ? null
+                : _startDownload,
+            child: const Text('开始下载'),
+          ),
+        ],
+      );
+    }
+    return Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        if (busy && stage != VipAudioSaveStage.publishing)
+          TextButton(
+            onPressed: _service.cancel,
+            child: const Text('取消'),
+          ),
+        if (!busy) ...[
+          if (stage == VipAudioSaveStage.failed || stage == VipAudioSaveStage.canceled) ...[
+            TextButton(
+              onPressed: () => unawaited(_loadOptions()),
+              child: const Text('重新选择音质'),
+            ),
+            TextButton(
+              onPressed: _selectedQuality == null ? null : _retry,
+              child: const Text('重试'),
+            ),
+          ],
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('完成'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildStage(VipAudioSaveStage stage, TextTheme tt, ColorScheme cs) {
     switch (stage) {
       case VipAudioSaveStage.idle:
       case VipAudioSaveStage.resolving:
@@ -172,7 +416,7 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                '正在确认 VIP 权益并获取母带 / Hi-Res / 无损音频地址…',
+                '正在获取所选「${_selectedLabel()}」的音频地址…',
                 style: tt.bodyMedium,
               ),
             ),
@@ -180,7 +424,7 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
         );
       case VipAudioSaveStage.downloading:
         final double? progress = _service.progress;
-        final String label = _service.qualityLabel ?? '高品质音频';
+        final String label = _service.qualityLabel ?? _selectedLabel();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -198,7 +442,7 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
             ),
             const SizedBox(height: 8),
             Text(
-              '原始音频直接写入本机，不转码、不二次压缩。',
+              '已按你选择的档位取流，不会自动切换档位；原始音频直接写入本机，不转码、不二次压缩。',
               style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
             ),
           ],
@@ -234,7 +478,7 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '已保存 ${_service.qualityLabel ?? '高品质音频'}',
+                    '已保存 ${_service.qualityLabel ?? _selectedLabel()}',
                     style: tt.titleSmall?.copyWith(
                       color: cs.primary,
                       fontWeight: FontWeight.w600,

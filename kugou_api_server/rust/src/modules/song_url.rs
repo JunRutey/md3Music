@@ -2,7 +2,7 @@
 //! 与 song_url_new.js（/song/url/new）不同：走 trackercdn v5/url。
 
 use crate::device::DeviceConfig;
-use crate::modules::song_url_new::quality_from_bitrate;
+use crate::modules::quality::infer_single;
 use crate::modules::{c_str, q_cookie, q_num, q_str, Ctx};
 use crate::request::{ModuleResponse, RequestOptions};
 use serde_json::{json, Value};
@@ -200,24 +200,17 @@ pub fn handle(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
 }
 
 /// 请求音质不可用时，上游常常**静默**给出一个更低音质的链接（而不是在
-/// fail_process 里标 buy），所以不能盲信请求值——用 bitRate 反推真实档位。
-/// 只有拿不到码率时才沿用请求值。
+/// fail_process 里标 buy）。`/v5/url` 的请求本身带 quality，上游回显的
+/// `quality` 字段可能只是请求值，因此这里不信任声明，只用容器与码率证据推断。
+/// 证据不足时写 `unknown` 并附 `quality_info`，不再盲信请求值或默认 128。
 fn stamp_quality(data: &mut Value, quality: &str) {
     if data.get("url").is_none() {
         return;
     }
-    let has_bitrate = data
-        .get("bitRate")
-        .or_else(|| data.get("bit_rate"))
-        .and_then(|v| v.as_f64())
-        .map(|br| br > 0.0)
-        .unwrap_or(false);
-    let actual = if has_bitrate {
-        quality_from_bitrate(data).to_string()
-    } else {
-        quality.to_string()
-    };
+    let resolution = infer_single(data, quality, false);
+    let actual = resolution.code;
     if let Some(m) = data.as_object_mut() {
         m.insert("quality".to_string(), json!(actual));
+        m.insert("quality_info".to_string(), resolution.to_json());
     }
 }

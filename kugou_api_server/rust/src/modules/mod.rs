@@ -37,6 +37,7 @@ pub mod misc;
 pub mod newsong;
 pub mod pcm;
 pub mod playlist;
+pub mod quality;
 pub mod rank;
 pub mod register_dev;
 pub mod scene;

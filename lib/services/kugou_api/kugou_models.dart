@@ -2215,6 +2215,10 @@ class KugouQuality {
   /// 蝰蛇母带（/v6/priv_url qualities 下标 6，等级 101，需要 VIP）。
   /// Rust 侧 song_url_new.rs 的 QUALITIES 已包含该值，按下标命中即回写此音质。
   static const String viperTape = 'viper_tape';
+  static const String viperAtmos = 'viper_atmos';
+  static const String viperClear = 'viper_clear';
+  static const String superQuality = 'super';
+  static const String multitrack = 'multitrack';
 
   /// 音质代号 → 中文标签
   static const labels = {
@@ -2223,6 +2227,10 @@ class KugouQuality {
     lossless: '无损音质',
     hires: 'Hi-Res',
     viperTape: '蝰蛇母带',
+    viperAtmos: '蝰蛇全景声',
+    viperClear: '蝰蛇超清',
+    superQuality: 'Super',
+    multitrack: '多轨',
   };
 
   static String labelOf(String quality) => labels[quality] ?? quality;

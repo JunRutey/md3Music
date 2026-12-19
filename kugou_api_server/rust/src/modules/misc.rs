@@ -90,12 +90,16 @@ pub fn handle_privilege_lite(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, Mod
         "resource": json!(resource),
         "qualities": ["128", "320", "flac", "high", "viper_atmos", "viper_tape", "viper_clear", "super", "multitrack"],
     });
-    forward(
+    let mut res = forward(
         q, ctx, "POST", "/v2/get_res_privilege/lite", None,
         None, Some(data_map), "android",
         &[("x-router", "media.store.kugou.com"), ("Content-Type", "application/json")],
         false, false,
-    )
+    )?;
+    if let Some(obj) = res.body.as_mut_json() {
+        crate::modules::quality::enrich_privilege_capabilities(obj);
+    }
+    Ok(res)
 }
 
 /// favorite_count.js → /favorite/count（收藏数）。

@@ -24,10 +24,12 @@ void main() {
   group('SaverBatchSaveController', () {
     test('逐首保存，单首失败或异常不阻断后续歌曲，重复歌曲只保存一次', () async {
       final calls = <String>[];
+      final qualities = <String?>[];
       final controller = SaverBatchSaveController(
         songs: [_song('1'), _song('2'), _song('3'), _song('1')],
-        saveSong: (song) async {
+        saveSong: (song, {String? quality}) async {
           calls.add(song.id);
+          qualities.add(quality);
           if (song.id == '1') return VipAudioSaveResult.failure('网络中断');
           if (song.id == '2') return _ok('two');
           throw StateError('decoder crashed');
@@ -37,9 +39,11 @@ void main() {
       addTearDown(controller.dispose);
 
       expect(controller.total, 3);
-      await controller.start();
+      await controller.start(quality: 'flac');
 
       expect(calls, ['1', '2', '3']);
+      expect(qualities, ['flac', 'flac', 'flac']);
+      expect(controller.selectedQuality, 'flac');
       expect(controller.running, isFalse);
       expect(controller.completedCount, 1);
       expect(controller.failedCount, 2);
@@ -64,11 +68,13 @@ void main() {
       final startedSecond = Completer<void>();
       final cancelSecond = Completer<VipAudioSaveResult>();
       final calls = <String>[];
+      final qualities = <String?>[];
       var cancelCalls = 0;
       final controller = SaverBatchSaveController(
         songs: [_song('1'), _song('2'), _song('3')],
-        saveSong: (song) {
+        saveSong: (song, {String? quality}) {
           calls.add(song.id);
+          qualities.add(quality);
           if (song.id == '1') return Future.value(_ok('one'));
           startedSecond.complete();
           return cancelSecond.future;
@@ -82,7 +88,7 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      final run = controller.start();
+      final run = controller.start(quality: '320');
       await startedSecond.future;
       expect(controller.running, isTrue);
       expect(controller.currentEntry?.song.id, '2');
@@ -95,6 +101,8 @@ void main() {
 
       await run;
       expect(calls, ['1', '2']);
+      expect(qualities, ['320', '320']);
+      expect(controller.selectedQuality, '320');
       expect(controller.running, isFalse);
       expect(controller.completedCount, 1);
       expect(controller.canceledCount, 1);
@@ -118,7 +126,7 @@ void main() {
       var cancelCalls = 0;
       final controller = SaverBatchSaveController(
         songs: [_song('1'), _song('2')],
-        saveSong: (song) {
+        saveSong: (song, {String? quality}) {
           started.complete();
           return pending.future;
         },
@@ -129,7 +137,7 @@ void main() {
       );
       var notifications = 0;
       controller.addListener(() => notifications++);
-      final run = controller.start();
+      final run = controller.start(quality: '128');
       await started.future;
       final beforeDispose = notifications;
       controller.dispose();

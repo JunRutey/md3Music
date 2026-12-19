@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 
 import '../core/services/vip_audio_save_service.dart';
 import '../data/models/song.dart';
+import '../services/kugou_api/kugou_download_quality.dart';
 
-typedef SaverSingleSongSaver = Future<VipAudioSaveResult> Function(Song song);
+typedef SaverSingleSongSaver =
+    Future<VipAudioSaveResult> Function(Song song, {String? quality});
 typedef SaverSaveCanceller = void Function();
 
 enum SaverBatchItemState { pending, running, completed, failed, canceled, skipped }
@@ -58,6 +60,7 @@ class SaverBatchSaveController extends ChangeNotifier {
   int _completed = 0;
   int _failed = 0;
   int _canceled = 0;
+  String? _quality;
 
   List<SaverBatchEntry> get entries => UnmodifiableListView(_entries);
   bool get running => _running;
@@ -69,6 +72,8 @@ class SaverBatchSaveController extends ChangeNotifier {
   int get canceledCount => _canceled;
   int get skippedCount =>
       _entries.where((e) => e.state == SaverBatchItemState.skipped).length;
+  /// 用户为本批手动选择的音质；开始前为 null，不设默认最高档。
+  String? get selectedQuality => _quality;
 
   /// 已出结果（成功失败取消）的数量；跳过的不计。
   int get finishedCount => _completed + _failed + _canceled;
@@ -92,8 +97,9 @@ class SaverBatchSaveController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> start() async {
+  Future<void> start({required String quality}) async {
     if (_running || _disposed || _entries.isEmpty) return;
+    _quality = KugouDownloadQuality.normalizeCode(quality);
     _running = true;
     _stopRequested = false;
     _notify();
@@ -106,7 +112,7 @@ class SaverBatchSaveController extends ChangeNotifier {
         _notify();
         VipAudioSaveResult result;
         try {
-          result = await _save(entry.song);
+          result = await _save(entry.song, quality: _quality);
         } catch (e) {
           debugPrint('[SaverBatchSave] 保存失败: $e');
           result = VipAudioSaveResult.failure('保存失败，请稍后重试');

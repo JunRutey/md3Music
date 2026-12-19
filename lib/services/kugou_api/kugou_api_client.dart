@@ -12,6 +12,7 @@ import '../../data/models/kugou_account.dart';
 import '../../data/models/mv_models.dart';
 import '../../data/models/song.dart';
 import 'kugou_endpoints.dart';
+import 'kugou_download_quality.dart';
 import 'kugou_models.dart';
 import 'lyric_candidate.dart';
 import 'lyric_lookup_result.dart';
@@ -1582,6 +1583,50 @@ class KugouApiClient {
     if (result == null || result.url.isEmpty || result.isTrial) return null;
     if (!isLosslessOrBetter(result.quality)) return null;
     return result;
+  }
+
+  /// 按用户手动选择的档位取流，绝不自动升降档。
+  ///
+  /// 只发一次对应档位请求（`downgrade:false`），且返回的「服务端判定实际音质」
+  /// 必须与所选档位完全一致；试听片段、未知档位、上游静默降级都返回 null。
+  /// 账号仍须已登录并持有有效 `vip_token`，权益由上游判定，客户端不绕过。
+  Future<KugouPlayUrl?> getSongUrlForSelectedQuality(
+    String hash, {
+    required String quality,
+    String? albumId,
+    String? albumAudioId,
+    CancelToken? cancelToken,
+    void Function(PlaybackUrlLocalFailure failure)? onLocalFailure,
+  }) async {
+    if (!isLoggedIn || !hasVipToken) return null;
+    final selected = KugouDownloadQuality.normalizeCode(quality);
+    if (KugouDownloadQuality.byCode(selected) == null) return null;
+    final result = await getSongUrl(
+      hash,
+      quality: selected,
+      albumId: albumId,
+      albumAudioId: albumAudioId,
+      downgrade: false,
+      cancelToken: cancelToken,
+      onLocalFailure: onLocalFailure,
+    );
+    if (result == null || result.url.isEmpty || result.isTrial) return null;
+    if (KugouDownloadQuality.normalizeCode(result.quality) != selected) {
+      debugPrint(
+        '[KugouApi] 所选音质 $selected 未命中，上游实际返回 ${result.quality}；拒绝自动替换并保留用户选择权',
+      );
+      return null;
+    }
+    return KugouPlayUrl(
+      url: result.url,
+      fileSize: result.fileSize,
+      bitRate: result.bitRate,
+      quality: selected,
+      isTrial: false,
+      volumeLufs: result.volumeLufs,
+      volumePeakDb: result.volumePeakDb,
+      volumeGainDb: result.volumeGainDb,
+    );
   }
 
   /// 查询歌曲实际可用的音质集合。
