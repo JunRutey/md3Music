@@ -94,6 +94,33 @@ void main() {
     expect(client.vipToken, 'root-vip');
   });
 
+  test('刷新响应仅通过 Set-Cookie 下发 vip_token 时仍能补齐凭证', () async {
+    client.dio.httpClientAdapter = _JsonAdapter(
+      (options) => {
+        // 与 Rust /login/token 当前行为一致：body 里只有续期后的 token/userid，
+        // vip_token 只在 Set-Cookie 响应头里。
+        'status': 1,
+        'data': {'token': 'renewed-token', 'userid': 'user-a'},
+      },
+      setCookies: const [
+        't1=renewed-t1; PATH=/',
+        'token=renewed-token; PATH=/',
+        'userid=user-a; PATH=/',
+        'vip_type=6; PATH=/',
+        'vip_token=header-vip-token; PATH=/',
+      ],
+    );
+    await client.setLoginCookies('base-token', 'user-a');
+    expect(client.hasVipToken, isFalse);
+
+    final ready = await client.ensureVipSession();
+
+    expect(ready, isTrue);
+    expect(client.token, 'renewed-token');
+    expect(client.vipToken, 'header-vip-token');
+    expect(client.hasVipToken, isTrue);
+  });
+
   test('刷新接口返回非 200 + JSON 时仍读取响应体中的 VIP 凭证', () async {
     client.dio.httpClientAdapter = _JsonAdapter(
       (options) => {
@@ -123,10 +150,11 @@ void main() {
 }
 
 class _JsonAdapter implements HttpClientAdapter {
-  _JsonAdapter(this.handler, {this.statusCode = 200});
+  _JsonAdapter(this.handler, {this.statusCode = 200, this.setCookies = const []});
 
   final Map<String, dynamic> Function(RequestOptions options) handler;
   final int statusCode;
+  final List<String> setCookies;
 
   @override
   Future<ResponseBody> fetch(
@@ -138,8 +166,9 @@ class _JsonAdapter implements HttpClientAdapter {
     return ResponseBody.fromString(
       body,
       statusCode,
-      headers: const {
+      headers: {
         Headers.contentTypeHeader: ['application/json; charset=utf-8'],
+        if (setCookies.isNotEmpty) 'set-cookie': setCookies,
       },
     );
   }

@@ -380,6 +380,7 @@ class KugouApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
     bool noCache = false,
+    List<String>? collectSetCookies,
   }) async {
     try {
       final response = await _dio.get(
@@ -390,11 +391,17 @@ class KugouApiClient {
           validateStatus: (_) => true,
         ),
       );
+      if (collectSetCookies != null) {
+        collectSetCookies.addAll(response.headers['set-cookie'] ?? const []);
+      }
       if (response.data is Map<String, dynamic>) {
         return response.data as Map<String, dynamic>;
       }
       return null;
     } on DioException catch (e) {
+      if (collectSetCookies != null) {
+        collectSetCookies.addAll(e.response?.headers['set-cookie'] ?? const []);
+      }
       // 连接类错误无响应体 → null；有响应体则返回（如 502 业务包装）
       final body = e.response?.data;
       if (body is Map<String, dynamic>) {
@@ -4102,6 +4109,7 @@ class KugouApiClient {
   Future<Map<String, dynamic>?> refreshLogin({
     String? token,
     String? userid,
+    List<String>? collectSetCookies,
   }) async {
     final params = <String, dynamic>{};
     if (token != null) params['token'] = token;
@@ -4112,6 +4120,7 @@ class KugouApiClient {
       KugouEndpoints.loginToken,
       queryParameters: params,
       noCache: true,
+      collectSetCookies: collectSetCookies,
     );
   }
 
@@ -4185,14 +4194,21 @@ class KugouApiClient {
     final currentUserid = _userid;
     if (currentToken == null || currentUserid == null) return false;
     try {
+      final setCookies = <String>[];
       final result = await refreshLogin(
         token: currentToken,
         userid: currentUserid,
+        collectSetCookies: setCookies,
       );
       if (result == null) return false;
       final rawStatus = result['status'];
       final statusOk = rawStatus == 1 || rawStatus == '1' || rawStatus == 1.0;
       if (!statusOk) return false;
+      // Rust 的 /login/token 会把续期得到的新 token / vip_token 写进
+      // Set-Cookie（与上游 Node 模块返回的 res.cookie 一致），新 vip_token
+      // 常常只在响应头里而不在 JSON body 中。必须解析 Set-Cookie，否则
+      // 已登录的 SVIP 账号会被误判为“未取得 VIP 凭证”。
+      final responseCookies = _parseSetCookieMap(setCookies);
       final rawData = result['data'];
       final data = rawData is Map
           ? Map<String, dynamic>.from(rawData)
@@ -4202,10 +4218,18 @@ class KugouApiClient {
         final s = v.toString();
         return s.isEmpty ? null : s;
       }
-      final newToken = pick(data['token']) ?? pick(result['token']);
-      final newUserid = pick(data['userid']) ?? pick(result['userid']);
+      final newToken = pick(data['token']) ??
+          pick(result['token']) ??
+          pick(responseCookies['token']);
+      final newUserid = pick(data['userid']) ??
+          pick(result['userid']) ??
+          pick(responseCookies['userid']) ??
+          pick(responseCookies['user_id']);
       final newVipToken =
-          pick(data['vip_token']) ?? pick(result['vip_token']);
+          pick(data['vip_token']) ??
+          pick(result['vip_token']) ??
+          pick(responseCookies['vip_token']) ??
+          pick(responseCookies['viptoken']);
       if (newToken == null && newUserid == null && newVipToken == null) {
         return false;
       }
@@ -4229,6 +4253,23 @@ class KugouApiClient {
     if (hasVipToken && !forceRefresh) return true;
     await refreshSession();
     return isLoggedIn && hasVipToken;
+  }
+
+  /// 解析 HTTP `Set-Cookie` 头：只取每条 cookie 的 name=value，忽略 Path 等属性。
+  static Map<String, String> _parseSetCookieMap(List<String> headers) {
+    final result = <String, String>{};
+    for (final header in headers) {
+      // 正常每个 Set-Cookie 独立成行；兼容个别中间层把多条 cookie 用逗号拼在一起。
+      for (final cookie in header.split(RegExp(r',\s*(?=[A-Za-z0-9_\-]+=)'))) {
+        final pair = cookie.split(';').first.trim();
+        final eq = pair.indexOf('=');
+        if (eq <= 0) continue;
+        final name = pair.substring(0, eq).trim();
+        final value = pair.substring(eq + 1).trim();
+        if (name.isNotEmpty && value.isNotEmpty) result[name] = value;
+      }
+    }
+    return result;
   }
 
   Future<Map<String, dynamic>?> sendCaptcha(String mobile) async {
