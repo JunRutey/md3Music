@@ -76,7 +76,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            kugou_api_server/rust/target
           key: rust-android-arm64-${{ hashFiles('kugou_api_server/rust/Cargo.lock') }}
           restore-keys: |
             rust-android-arm64-
@@ -96,9 +95,27 @@ jobs:
           cargo build --release --target aarch64-linux-android --locked
           cp target/aarch64-linux-android/release/libkugou_server.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
           ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
+          # 已复制进 jniLibs，删除 Rust 构建目录释放 runner 磁盘（首次编译产物约 1GB+）。
+          rm -rf target
 
       - name: Flutter pub get
         run: flutter pub get
+
+      - name: Cache Gradle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Tune Gradle memory for GitHub-hosted runner
+        run: |
+          sed -i -E 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=256m/' android/gradle.properties
+          printf '\norg.gradle.workers.max=2\nkotlin.daemon.jvmargs=-Xmx2g\n' >> android/gradle.properties
+          grep -E '^(org\.gradle\.jvmargs|org\.gradle\.workers\.max|kotlin\.daemon\.jvmargs)=' android/gradle.properties
 
       - name: Flutter analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
@@ -117,8 +134,7 @@ jobs:
             --android-project-arg=md3EnableImpeller=true \
             --dart-define=APP_VERSION=${{ inputs.build_name }} \
             --build-name=${{ inputs.build_name }} \
-            --build-number=${{ inputs.build_number }} \
-            --obfuscate --split-debug-info=build/symbols/android-release-arm64
+            --build-number=${{ inputs.build_number }}
 
       - name: Rename and verify APK
         run: |
