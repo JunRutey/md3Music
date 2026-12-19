@@ -479,7 +479,7 @@ class VipAudioSaveService extends ChangeNotifier {
       _stage = VipAudioSaveStage.resolving;
     });
     final api = KugouApiClient();
-    final String? sessionError;
+    String? sessionError;
     try {
       sessionError = await _ensureVipSession(api);
     } catch (e) {

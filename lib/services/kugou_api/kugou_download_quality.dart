@@ -279,6 +279,11 @@ class KugouQualityCapabilities {
     for (final o in options) {
       if (o.quality == canonical) return o;
     }
+    if (KugouDownloadQuality.byCode(canonical) != null) {
+      for (final o in downloadOptions) {
+        if (o.quality == canonical) return o;
+      }
+    }
     return null;
   }
 
