@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart' as just_audio;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/data/repositories/history_repository.dart';
 import 'package:md3music/providers/player_provider.dart';
@@ -14,6 +15,13 @@ import '../support/controlled_audio_service.dart';
 
 /// 队列面板的编辑 / 删除 / 排序：与歌单详情页同一套模型。
 void main() {
+  // 预热单例：DesktopLyricService 构造时会起一个 5s 的悬浮窗巡检周期 Timer。
+  // 若首次实例化发生在 testWidgets 的 FakeAsync 区内（排序经
+  // _updateNotification → _pushNotification 触到它），该 Timer 会挂在假时钟上，
+  // 测试收尾报「A Timer is still pending even after the widget tree was disposed」。
+  // 在 fake async 之外先建好单例，Timer 就落在真实事件循环里，收尾不再报错。
+  DesktopLyricService.instance;
+
   Song song(String id, String title, {int seconds = 60}) => Song(
     id: id,
     title: title,
