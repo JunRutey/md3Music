@@ -1,5 +1,11 @@
 # MD3Music
 
+> **本私有分支：Android 音频保存器**
+>
+> 默认入口 `lib/main.dart` 已替换为极简保存器，只保留 **搜索歌曲、播放歌曲、保存高品质音频**，以及保存所需的酷狗登录/VIP 凭证刷新。原完整应用入口归档在 `lib/legacy_main.dart`，默认界面不再可达其任何页面。Android 端登录后若响应缺少 `vip_token`，会通过 `/login/token` 刷新凭证后再保存；仍只接受有效 VIP 获取的无损及以上完整音频。
+>
+> Android 构建使用 `.github/workflows/android-release.yml`：GitHub Actions 私有仓库手动触发，产物为 arm64-v8a lite 发行包（当前未配置发布密钥时为 Android Debug 证书签名）。
+
 <div align="center">
 <img src="assets/images/app_icon.webp" width="128" alt="MD3Music 应用图标" />
 

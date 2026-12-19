@@ -8,7 +8,7 @@ import 'package:md3music/services/kugou_api/kugou_endpoints.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../test_helpers/fake_secure_storage.dart';
+import '../test_helpers/fake_secure_storage.dart';
 
 /// 登录/VIP 凭证修复链路回归测试。
 void main() {
