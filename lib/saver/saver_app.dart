@@ -6,12 +6,17 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import '../data/models/song.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
+import 'saver_account_avatar.dart';
 import 'saver_auth.dart';
+import 'saver_batch_save_dialog.dart';
+import 'saver_favorites.dart';
+import 'saver_favorites_view.dart';
 import 'saver_login_page.dart';
 import 'saver_player.dart';
+import 'saver_profile.dart';
 import 'saver_save_dialog.dart';
 
-/// MD3 音频保存器：只保留搜索歌曲、播放歌曲、保存高品质音频。
+/// MD3 音频保存器：搜索歌曲、读取账号收藏，播放并保存高品质音频。
 class SaverApp extends StatelessWidget {
   const SaverApp({super.key});
 
@@ -72,9 +77,13 @@ class _SaverHomePageState extends State<SaverHomePage> {
   final KugouApiClient _api = KugouApiClient();
   final TextEditingController _searchCtrl = TextEditingController();
   late final SaverAuthController _auth;
+  late final SaverProfileController _profile;
+  late final SaverFavoritesController _favorites;
   late final SaverPlayerController _player;
   late final Future<void> _authReady;
 
+  int _tabIndex = 0;
+  String? _favoriteAccountId;
   List<Song> _results = const [];
   bool _searching = false;
   bool _searched = false;
@@ -85,18 +94,39 @@ class _SaverHomePageState extends State<SaverHomePage> {
   void initState() {
     super.initState();
     _auth = SaverAuthController();
+    _profile = SaverProfileController(api: _api);
+    _favorites = SaverFavoritesController(api: _api);
+    _auth.addListener(_handleAuthChanged);
     _player = SaverPlayerController(api: _api);
-    _authReady = _auth.initialize();
+    _authReady = _auth.initialize().whenComplete(() {
+      if (mounted) _handleAuthChanged();
+    });
     unawaited(_authReady);
   }
 
   @override
   void dispose() {
     _searchGeneration++;
+    _auth.removeListener(_handleAuthChanged);
     _player.dispose();
+    _favorites.dispose();
+    _profile.dispose();
     _auth.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  /// 登录、退出或切换账号时同步展示资料；不会触碰任何凭证。
+  void _handleAuthChanged() {
+    if (!mounted) return;
+    _profile.syncFromAuth(loggedIn: _auth.loggedIn, userid: _auth.userid);
+    final accountId = _auth.loggedIn ? _auth.userid : null;
+    if (accountId == _favoriteAccountId) return;
+    _favoriteAccountId = accountId;
+    _favorites.clear();
+    if (accountId != null && _tabIndex == 1) {
+      unawaited(_favorites.refresh());
+    }
   }
 
   Future<void> _search() async {
@@ -196,18 +226,62 @@ class _SaverHomePageState extends State<SaverHomePage> {
     await showSaverSaveDialog(context, song: song);
   }
 
+  /// 批量保存前确认登录与 VIP 凭证，避免每首歌都重复失败。
+  Future<bool> _ensureBatchSaveReady() async {
+    await _authReady;
+    if (!mounted) return false;
+    if (!_auth.loggedIn) {
+      final loggedIn = await _openLogin();
+      if (!loggedIn || !mounted) return false;
+    }
+    if (!_auth.hasVipToken) {
+      await _auth.ensureVipCredentials();
+      if (!mounted) return false;
+    }
+    if (!_auth.hasVipToken) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('尚未取得有效的 VIP 凭证，无法批量保存；请刷新凭证或重新登录后重试')),
+      );
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _batchSaveFavorites(List<Song> songs) async {
+    if (songs.isEmpty) return;
+    final ready = await _ensureBatchSaveReady();
+    if (!ready || !mounted) return;
+    await showSaverBatchSaveDialog(context, songs: songs);
+  }
+
+  void _selectTab(int index) {
+    if (index == _tabIndex) {
+      if (index == 1 && _auth.loggedIn) unawaited(_favorites.ensureLoaded());
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => _tabIndex = index);
+    if (index == 1 && _auth.loggedIn) unawaited(_favorites.ensureLoaded());
+  }
+
   void _showAccountSheet() {
+    if (_auth.loggedIn) unawaited(_profile.refresh());
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       builder: (sheetContext) {
         return ListenableBuilder(
-          listenable: _auth,
+          listenable: Listenable.merge([_auth, _profile]),
           builder: (context, _) {
             final scheme = Theme.of(context).colorScheme;
             final textTheme = Theme.of(context).textTheme;
             final loggedIn = _auth.loggedIn;
             final vipReady = _auth.vipReady;
+            final vipStatus = _auth.refreshing
+                ? '正在同步 VIP 凭证…'
+                : vipReady
+                    ? 'VIP 凭证已就绪，可保存无损及以上音频'
+                    : '未取得 VIP 凭证；请刷新重试，或退出后改用手机验证码登录';
             return SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
@@ -222,16 +296,39 @@ class _SaverHomePageState extends State<SaverHomePage> {
                       decoration: BoxDecoration(color: scheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(16)),
                       child: Row(
                         children: [
-                          Icon(vipReady ? Icons.verified_user_rounded : Icons.account_circle_outlined, color: vipReady ? scheme.primary : scheme.onSurfaceVariant),
-                          const SizedBox(width: 12),
+                          SaverAccountAvatar(
+                            avatarUrl: _profile.avatarUrl,
+                            radius: 30,
+                            fallbackIcon: loggedIn ? Icons.person_rounded : Icons.account_circle_outlined,
+                          ),
+                          const SizedBox(width: 14),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(loggedIn ? '已登录${_auth.userid == null ? '' : ' · ID ${_auth.userid}'}' : '未登录', style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        loggedIn ? _profile.displayName : '未登录',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                                      ),
+                                    ),
+                                    if (vipReady) ...[
+                                      const SizedBox(width: 6),
+                                      Icon(Icons.verified_rounded, size: 17, color: scheme.primary, semanticLabel: 'VIP 凭证已就绪'),
+                                    ],
+                                  ],
+                                ),
+                                if (loggedIn && _auth.userid != null) ...[
+                                  const SizedBox(height: 2),
+                                  Text('酷狗 ID ${_auth.userid}', style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                                ],
                                 const SizedBox(height: 4),
                                 Text(
-                                  _auth.refreshing ? '正在同步 VIP 凭证…' : vipReady ? 'VIP 凭证已就绪，可保存无损及以上音频' : '未取得 VIP 凭证；请刷新重试，或退出后改用手机验证码登录',
+                                  vipStatus,
                                   style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                                 ),
                               ],
@@ -240,6 +337,18 @@ class _SaverHomePageState extends State<SaverHomePage> {
                         ],
                       ),
                     ),
+                    if (loggedIn && _profile.lastError != null && _profile.nickname == null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(child: Text('头像与昵称暂未同步：${_profile.lastError}', style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant))),
+                          TextButton(
+                            onPressed: _profile.loading ? null : () => unawaited(_profile.refresh()),
+                            child: Text(_profile.loading ? '获取中…' : '重试'),
+                          ),
+                        ],
+                      ),
+                    ],
                     if (_auth.lastError != null) ...[
                       const SizedBox(height: 10),
                       Text(_auth.lastError!, style: textTheme.bodySmall?.copyWith(color: scheme.error)),
@@ -247,7 +356,12 @@ class _SaverHomePageState extends State<SaverHomePage> {
                     const SizedBox(height: 16),
                     if (loggedIn) ...[
                       FilledButton.tonalIcon(
-                        onPressed: _auth.refreshing ? null : () => _auth.refreshCredentials(),
+                        onPressed: _auth.refreshing
+                            ? null
+                            : () async {
+                                await _auth.refreshCredentials();
+                                if (mounted) unawaited(_profile.refresh());
+                              },
                         icon: const Icon(Icons.sync_rounded),
                         label: Text(_auth.refreshing ? '同步中…' : '刷新 VIP 凭证'),
                       ),
@@ -307,23 +421,37 @@ class _SaverHomePageState extends State<SaverHomePage> {
           Padding(
             padding: const EdgeInsets.only(right: 10),
             child: ListenableBuilder(
-              listenable: _auth,
+              listenable: Listenable.merge([_auth, _profile]),
               builder: (context, _) {
-                final busy = _auth.initializing || _auth.refreshing;
-                final label = _auth.initializing
-                    ? '检查中…'
-                    : _auth.refreshing
-                        ? '同步中…'
-                        : !_auth.loggedIn
-                            ? '登录'
-                            : _auth.hasVipToken
-                                ? 'VIP 已就绪'
-                                : '已登录';
+                if (_auth.initializing) {
+                  return TextButton.icon(
+                    onPressed: null,
+                    icon: const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    label: const Text('检查中…'),
+                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10), minimumSize: const Size(0, 36), visualDensity: VisualDensity.compact),
+                  );
+                }
+                if (!_auth.loggedIn) {
+                  return TextButton.icon(
+                    onPressed: () => unawaited(_openLogin()),
+                    icon: const Icon(Icons.account_circle_outlined, size: 20),
+                    label: const Text('登录'),
+                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10), minimumSize: const Size(0, 36), visualDensity: VisualDensity.compact),
+                  );
+                }
                 return TextButton.icon(
-                  onPressed: busy ? null : (_auth.loggedIn ? _showAccountSheet : () => unawaited(_openLogin())),
-                  icon: Icon(_auth.hasVipToken ? Icons.verified_user_rounded : Icons.account_circle_outlined, size: 19),
-                  label: Text(label, maxLines: 1),
-                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10), minimumSize: const Size(0, 36), visualDensity: VisualDensity.compact),
+                  onPressed: _showAccountSheet,
+                  icon: SaverAccountAvatar(avatarUrl: _profile.avatarUrl, radius: 16),
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 104),
+                    child: Text(_profile.displayName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.only(left: 4, right: 8),
+                    minimumSize: const Size(0, 40),
+                    visualDensity: VisualDensity.compact,
+                    textStyle: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
                 );
               },
             ),
@@ -332,35 +460,23 @@ class _SaverHomePageState extends State<SaverHomePage> {
       ),
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-            child: TextField(
-              controller: _searchCtrl,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => unawaited(_search()),
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: '搜索歌曲、歌手或专辑',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_searchCtrl.text.isNotEmpty)
-                      IconButton(onPressed: _clearSearch, tooltip: '清空', icon: const Icon(Icons.close_rounded, size: 20)),
-                    IconButton(onPressed: () => unawaited(_search()), tooltip: '搜索', icon: const Icon(Icons.arrow_forward_rounded)),
-                  ],
+          Expanded(
+            child: IndexedStack(
+              index: _tabIndex,
+              children: [
+                _buildSearchTab(scheme, textTheme),
+                SaverFavoritesView(
+                  auth: _auth,
+                  favorites: _favorites,
+                  player: _player,
+                  onLogin: () => unawaited(_openLogin()),
+                  onPlay: _playSong,
+                  onSave: _saveSong,
+                  onBatchSave: _batchSaveFavorites,
                 ),
-                filled: true,
-                fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
-                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7))),
-                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide(color: scheme.primary, width: 1.5)),
-              ),
+              ],
             ),
           ),
-          if (_searching) const LinearProgressIndicator(minHeight: 2),
-          Expanded(child: _buildResults(scheme, textTheme)),
           ListenableBuilder(
             listenable: _player,
             builder: (context, _) {
@@ -375,6 +491,58 @@ class _SaverHomePageState extends State<SaverHomePage> {
           ),
         ],
       ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tabIndex,
+        onDestinationSelected: _selectTab,
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.search_rounded),
+            selectedIcon: Icon(Icons.manage_search_rounded),
+            label: '搜索',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.favorite_outline_rounded),
+            selectedIcon: Icon(Icons.favorite_rounded),
+            label: '收藏',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchTab(ColorScheme scheme, TextTheme textTheme) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: TextField(
+            controller: _searchCtrl,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => unawaited(_search()),
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: '搜索歌曲、歌手或专辑',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_searchCtrl.text.isNotEmpty)
+                    IconButton(onPressed: _clearSearch, tooltip: '清空', icon: const Icon(Icons.close_rounded, size: 20)),
+                  IconButton(onPressed: () => unawaited(_search()), tooltip: '搜索', icon: const Icon(Icons.arrow_forward_rounded)),
+                ],
+              ),
+              filled: true,
+              fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7))),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide(color: scheme.primary, width: 1.5)),
+            ),
+          ),
+        ),
+        if (_searching) const LinearProgressIndicator(minHeight: 2),
+        Expanded(child: _buildResults(scheme, textTheme)),
+      ],
     );
   }
 
