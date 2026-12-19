@@ -1986,11 +1986,14 @@ mod token_refresh_body_tests {
         let q = json!({
             "token": "0123456789abcdef0123456789abcdef",
             "userid": "1744569597",
-            "dfid": "device-dfid",
-            "KUGOU_API_GUID": "41c8f34a-4c62-e2be-f84f-4e8cbaca7098",
-            "KUGOU_API_MAC": "02:00:00:00:00:00",
-            "KUGOU_API_DEV": "2KBVPA2SJB",
-            "t1": "prev-t1-hex",
+            // 与本地服务 build_query 的结果一致：设备标识与 dfid/t1 都在 cookie 对象里。
+            "cookie": {
+                "dfid": "device-dfid",
+                "KUGOU_API_GUID": "41c8f34a-4c62-e2be-f84f-4e8cbaca7098",
+                "KUGOU_API_MAC": "02:00:00:00:00:00",
+                "KUGOU_API_DEV": "2KBVPA2SJB",
+                "t1": "prev-t1-hex",
+            },
         });
         let (body, key) = build_token_refresh_body(&q, 1_700_000_000_000);
         // 上游 login_token.js 在固定 key/iv 时直接返回 hex 字符串；
