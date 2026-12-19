@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
@@ -106,8 +107,48 @@ class _ApiSaverPlaybackGateway implements SaverPlaybackGateway {
   Future<bool> refreshSession() => _api.refreshSession();
 }
 
+/// 从原完整应用 `AudioService._createPlayer/_configureAudioSession` 精简出的音频引擎。
+///
+/// 只保留单路主播放器与稳定起播所需的核心配置，去掉交叉淡化辅播放器、伴唱轨、
+/// USB 独占/硬解/均衡器等完整功能。两条配置是原播放器真机验证过的硬约束：
+/// - `handleAudioSessionActivation: false` 并让 audio_session 保持 `setActive(false)`：
+///   焦点由 fork 后的 Media3 `AudioFocusManager` 唯一持有。若保留 just_audio 默认值，
+///   audio_session 与 Media3 会各自 requestAudioFocus，同一进程内互相授予 LOSS，
+///   表现为刚起播约 70ms 就被暂停（旧版保存器“播放一小段就断”的直接原因）。
+/// - `handleInterruptions: false`：焦点暂停/恢复交给 Media3，避免 Dart 层重复处理。
+/// 同时沿用原播放器的高码率缓冲策略：15s 起播缓冲、最长 60s、卡顿后 5s 恢复窗口。
 class _JustAudioSaverEngine implements SaverAudioEngine {
-  final AudioPlayer _player = AudioPlayer();
+  _JustAudioSaverEngine() {
+    _sessionReady = _configureAudioSession();
+  }
+
+  late final Future<void> _sessionReady;
+  late final AudioPlayer _player = _createPlayer();
+
+  static AudioPlayer _createPlayer() => AudioPlayer(
+    handleInterruptions: false,
+    handleAudioSessionActivation: false,
+    audioLoadConfiguration: AudioLoadConfiguration(
+      androidLoadControl: AndroidLoadControl(
+        minBufferDuration: const Duration(seconds: 15),
+        maxBufferDuration: const Duration(seconds: 60),
+        bufferForPlaybackDuration: const Duration(seconds: 2),
+        bufferForPlaybackAfterRebufferDuration: const Duration(seconds: 5),
+      ),
+    ),
+  );
+
+  static Future<void> _configureAudioSession() async {
+    try {
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+      // 与原播放器一致：停用 audio_session 自己的焦点请求，Media3 是唯一持有者。
+      await session.setActive(false);
+    } catch (e) {
+      // 配置失败不能阻断播放：播放器本身仍会通过 Media3 申请音频焦点。
+      debugPrint('[SaverPlayerEngine] 配置音频会话失败: $e');
+    }
+  }
 
   @override
   Stream<PlayerState> get playerStateStream => _player.playerStateStream;
@@ -133,7 +174,10 @@ class _JustAudioSaverEngine implements SaverAudioEngine {
   }
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() async {
+    await _sessionReady;
+    await _player.play();
+  }
 
   @override
   Future<void> pause() => _player.pause();
@@ -202,6 +246,8 @@ class SaverPlayerController extends ChangeNotifier {
   late final StreamSubscription<PlayerException> _errorSub;
   Timer? _watchdog;
 
+  final List<Song> _queue = <Song>[];
+  int _currentIndex = -1;
   Song? _song;
   String? _url;
   String? _qualityLabel;
@@ -234,6 +280,11 @@ class SaverPlayerController extends ChangeNotifier {
   Duration _samplePosition = Duration.zero;
 
   Song? get currentSong => _song;
+  List<Song> get queue => List<Song>.unmodifiable(_queue);
+  int get currentIndex => _currentIndex;
+  bool get hasPrevious => _currentIndex > 0 && _currentIndex < _queue.length;
+  bool get hasNext =>
+      _currentIndex >= 0 && _currentIndex < _queue.length - 1;
   bool get resolving => _resolving;
 
   /// 正在刷新地址/重建音源并从断点恢复。
@@ -425,8 +476,58 @@ class SaverPlayerController extends ChangeNotifier {
     return '没有取得播放地址。若该歌曲需要 VIP，请先登录后再试';
   }
 
-  /// 解析播放地址并开始播放。新点歌会使上一个在途解析/恢复结果自动失效。
+  /// 单曲播放入口（也用于测试单首场景）：队列重置为仅当前歌曲。
   Future<void> playSong(Song song) async {
+    _queue
+      ..clear()
+      ..add(song);
+    _currentIndex = 0;
+    await _loadAndPlay(song);
+  }
+
+  /// 从列表点歌：以可见列表为播放队列，支持上一首/下一首与播完自动进阶。
+  Future<void> playFromQueue(List<Song> songs, int index) async {
+    final normalized = <Song>[];
+    final seen = <String>{};
+    for (final song in songs) {
+      if (song.id.isEmpty || !seen.add(song.id)) continue;
+      normalized.add(song);
+    }
+    if (normalized.isEmpty) return;
+    var target = index;
+    if (target < 0) target = 0;
+    if (target >= normalized.length) target = normalized.length - 1;
+    _queue
+      ..clear()
+      ..addAll(normalized);
+    _currentIndex = target;
+    _notify();
+    await _loadAndPlay(_queue[target]);
+  }
+
+  /// 直接切换并播放队列中的指定条目（播放列表点选）。
+  Future<void> playAt(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    _currentIndex = index;
+    await _loadAndPlay(_queue[index]);
+  }
+
+  /// 下一首；已是最后一首时不操作。
+  Future<void> next() async {
+    if (!hasNext) return;
+    _currentIndex++;
+    await _loadAndPlay(_queue[_currentIndex]);
+  }
+
+  /// 上一首；已是第一首时不操作。
+  Future<void> previous() async {
+    if (!hasPrevious) return;
+    _currentIndex--;
+    await _loadAndPlay(_queue[_currentIndex]);
+  }
+
+  /// 解析播放地址并开始播放。新点歌会使上一个在途解析/恢复结果自动失效。
+  Future<void> _loadAndPlay(Song song) async {
     final operation = ++_operation;
     _cancelWatchdog();
     _sourceReady = false;
@@ -747,6 +848,13 @@ class SaverPlayerController extends ChangeNotifier {
           expected <= Duration.zero ||
           observed >= expected * 0.8;
       if (natural) {
+        if (hasNext) {
+          final nextIndex = _currentIndex + 1;
+          _currentIndex = nextIndex;
+          _completed = false;
+          await _loadAndPlay(_queue[nextIndex]);
+          return;
+        }
         _completed = true;
         _playing = false;
         _buffering = false;
@@ -861,7 +969,7 @@ class SaverPlayerController extends ChangeNotifier {
   Future<void> retry() async {
     final song = _song;
     if (song == null) return;
-    await playSong(song);
+    await _loadAndPlay(song);
   }
 
   /// 停止播放并清空底部播放条。
@@ -883,6 +991,8 @@ class SaverPlayerController extends ChangeNotifier {
     }
     if (_disposed) return;
     _song = null;
+    _queue.clear();
+    _currentIndex = -1;
     _url = null;
     _qualityLabel = null;
     _resolvedQuality = null;

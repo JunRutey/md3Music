@@ -613,4 +613,156 @@ void main() {
       async.flushMicrotasks();
     });
   });
+
+  group('SaverPlayerController 播放队列', () {
+    FakeSaverPlaybackGateway dynamicGateway() => FakeSaverPlaybackGateway(
+      onResolve: (song, quality) async =>
+          _full('https://cdn.example/${song.id}.flac', KugouQuality.lossless),
+    );
+
+    test('从列表点歌建立队列，上一首/下一首/列表点选均正确切换并保留队列', () {
+      fakeAsync((async) {
+        final engine = FakeSaverAudioEngine();
+        final gateway = dynamicGateway();
+        final controller = SaverPlayerController(
+          engine: engine,
+          gateway: gateway,
+        );
+        final songs = [_song('a'), _song('b'), _song('c')];
+
+        controller.playFromQueue(songs, 0);
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'a');
+        expect(controller.queue.map((s) => s.id), ['a', 'b', 'c']);
+        expect(controller.currentIndex, 0);
+        expect(controller.hasPrevious, isFalse);
+        expect(controller.hasNext, isTrue);
+        expect(engine.loadedUrls, ['https://cdn.example/a.flac']);
+
+        controller.next();
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'b');
+        expect(controller.currentIndex, 1);
+        expect(controller.hasPrevious, isTrue);
+        expect(controller.hasNext, isTrue);
+        expect(engine.loadedUrls.last, 'https://cdn.example/b.flac');
+        expect(controller.playing, isTrue);
+
+        controller.next();
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'c');
+        expect(controller.currentIndex, 2);
+        expect(controller.hasNext, isFalse);
+        expect(engine.loadedUrls.last, 'https://cdn.example/c.flac');
+
+        // 已到末首：再点下一首不重新请求。
+        controller.next();
+        async.flushMicrotasks();
+        expect(engine.loadedUrls, hasLength(3));
+        expect(controller.currentSong?.id, 'c');
+
+        controller.previous();
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'b');
+        expect(controller.currentIndex, 1);
+        expect(engine.loadedUrls.last, 'https://cdn.example/b.flac');
+
+        // 列表点选直接跳转。
+        controller.playAt(2);
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'c');
+        expect(controller.currentIndex, 2);
+        expect(controller.queue, hasLength(3));
+        expect(engine.loadedUrls.last, 'https://cdn.example/c.flac');
+        expect(controller.error, isNull);
+
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('一首自然播完自动播放队列下一首，最后一首播完才标记播放结束', () {
+      fakeAsync((async) {
+        final engine = FakeSaverAudioEngine();
+        final gateway = dynamicGateway();
+        final controller = SaverPlayerController(
+          engine: engine,
+          gateway: gateway,
+        );
+
+        controller.playFromQueue([_song('a'), _song('b')], 0);
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'a');
+
+        engine.emitPosition(const Duration(minutes: 4));
+        engine.emitState(false, ProcessingState.completed);
+        async.flushMicrotasks();
+
+        expect(controller.currentSong?.id, 'b');
+        expect(controller.currentIndex, 1);
+        expect(controller.completed, isFalse);
+        expect(controller.playing, isTrue);
+        expect(engine.loadedUrls, [
+          'https://cdn.example/a.flac',
+          'https://cdn.example/b.flac',
+        ]);
+
+        engine.emitPosition(const Duration(minutes: 4));
+        engine.emitState(false, ProcessingState.completed);
+        async.flushMicrotasks();
+
+        expect(controller.currentSong?.id, 'b');
+        expect(controller.currentIndex, 1);
+        expect(controller.completed, isTrue);
+        expect(controller.playing, isFalse);
+        expect(controller.error, isNull);
+        expect(engine.loadedUrls, hasLength(2));
+
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('重试当前歌曲保留原播放队列与位置，停止时清空队列', () {
+      fakeAsync((async) {
+        final engine = FakeSaverAudioEngine();
+        final gateway = dynamicGateway();
+        final controller = SaverPlayerController(
+          engine: engine,
+          gateway: gateway,
+        );
+
+        controller.playFromQueue(
+          [_song('a'), _song('b'), _song('c')],
+          1,
+        );
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'b');
+        expect(controller.queue, hasLength(3));
+
+        controller.retry();
+        async.flushMicrotasks();
+        expect(controller.currentSong?.id, 'b');
+        expect(controller.currentIndex, 1);
+        expect(controller.queue.map((s) => s.id), ['a', 'b', 'c']);
+        expect(controller.hasNext, isTrue);
+        expect(controller.hasPrevious, isTrue);
+        expect(engine.loadedUrls, [
+          'https://cdn.example/b.flac',
+          'https://cdn.example/b.flac',
+        ]);
+
+        controller.stop();
+        async.flushMicrotasks();
+        expect(controller.currentSong, isNull);
+        expect(controller.queue, isEmpty);
+        expect(controller.currentIndex, -1);
+        expect(controller.hasNext, isFalse);
+        expect(controller.hasPrevious, isFalse);
+
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    });
+  });
 }

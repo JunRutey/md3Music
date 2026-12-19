@@ -6,6 +6,7 @@ import '../data/models/song.dart';
 import 'saver_auth.dart';
 import 'saver_favorites.dart';
 import 'saver_player.dart';
+import 'saver_song_artwork.dart';
 
 /// 保存器的账号收藏视图：只读云端「我喜欢」，支持大数据量分页、播放、
 /// 单首保存，以及进入选择模式后批量保存。
@@ -25,7 +26,7 @@ class SaverFavoritesView extends StatefulWidget {
   final SaverFavoritesController favorites;
   final SaverPlayerController player;
   final VoidCallback onLogin;
-  final Future<void> Function(Song song) onPlay;
+  final Future<void> Function(Song song, List<Song> queue, int index) onPlay;
   final Future<void> Function(Song song) onSave;
   final Future<void> Function(List<Song> songs) onBatchSave;
 
@@ -264,7 +265,7 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
                 if (_selecting) {
                   return _buildSelectableTile(scheme, song);
                 }
-                return _buildSongTile(scheme, song);
+                return _buildSongTile(scheme, song, songs, index);
               },
             ),
           ),
@@ -400,6 +401,8 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
                 semanticLabel: '选择 ${song.displayName}',
               ),
               const SizedBox(width: 2),
+              SaverSongThumbnail(artworkUri: song.artworkUri, size: 46),
+              const SizedBox(width: 11),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -422,7 +425,12 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
     );
   }
 
-  Widget _buildSongTile(ColorScheme scheme, Song song) {
+  Widget _buildSongTile(
+    ColorScheme scheme,
+    Song song,
+    List<Song> queue,
+    int index,
+  ) {
     final textTheme = Theme.of(context).textTheme;
     return ListenableBuilder(
       listenable: widget.player,
@@ -436,12 +444,12 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
           clipBehavior: Clip.antiAlias,
           child: ListTile(
             contentPadding: const EdgeInsets.fromLTRB(12, 4, 10, 4),
-            leading: CircleAvatar(
-              backgroundColor: isCurrent ? scheme.primary : scheme.surfaceContainerHighest,
-              foregroundColor: isCurrent ? scheme.onPrimary : scheme.onSurfaceVariant,
-              child: isResolving
-                  ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary))
-                  : Icon(isPlaying ? Icons.graphic_eq_rounded : Icons.music_note_rounded, size: 20),
+            leading: SaverSongThumbnail(
+              artworkUri: song.artworkUri,
+              size: 52,
+              isCurrent: isCurrent,
+              isPlaying: isPlaying,
+              isResolving: isResolving,
             ),
             title: Text(song.displayName, maxLines: 1, overflow: TextOverflow.ellipsis, style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
             subtitle: Text(
@@ -461,7 +469,7 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
             ),
-            onTap: () => unawaited(widget.onPlay(song)),
+            onTap: () => unawaited(widget.onPlay(song, queue, index)),
             onLongPress: () => _enterSelectingWith(song),
           ),
         );

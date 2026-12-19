@@ -12,9 +12,11 @@ import 'saver_batch_save_dialog.dart';
 import 'saver_favorites.dart';
 import 'saver_favorites_view.dart';
 import 'saver_login_page.dart';
+import 'saver_now_playing.dart';
 import 'saver_player.dart';
 import 'saver_profile.dart';
 import 'saver_save_dialog.dart';
+import 'saver_song_artwork.dart';
 
 /// MD3 音频保存器：搜索歌曲、读取账号收藏，播放并保存高品质音频。
 class SaverApp extends StatelessWidget {
@@ -57,13 +59,6 @@ class SaverApp extends StatelessWidget {
       home: const SaverHomePage(),
     );
   }
-}
-
-String _formatDuration(Duration value) {
-  final totalSeconds = value.inSeconds.clamp(0, 359999);
-  final minutes = (totalSeconds ~/ 60).toString().padLeft(2, '0');
-  final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
-  return '$minutes:$seconds';
 }
 
 class SaverHomePage extends StatefulWidget {
@@ -200,7 +195,9 @@ class _SaverHomePageState extends State<SaverHomePage> {
     return false;
   }
 
-  Future<void> _playSong(Song song) async {
+  Future<void> _playFromList(List<Song> songs, int index) async {
+    if (index < 0 || index >= songs.length) return;
+    final song = songs[index];
     final current = _player.currentSong;
     if (current?.id == song.id) {
       if (_player.resolving) return;
@@ -209,7 +206,31 @@ class _SaverHomePageState extends State<SaverHomePage> {
         return;
       }
     }
-    await _player.playSong(song);
+    await _player.playFromQueue(songs, index);
+  }
+
+  Future<void> _openNowPlaying() async {
+    if (_player.currentSong == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => SaverNowPlayingPage(
+          player: _player,
+          favorites: _favorites,
+          onSave: _saveSong,
+        ),
+      ),
+    );
+  }
+
+  void _openQueueSheet() {
+    if (_player.currentSong == null) return;
+    unawaited(
+      showSaverQueueSheet(
+        context,
+        player: _player,
+        favorites: _favorites,
+      ),
+    );
   }
 
   Future<void> _saveSong(Song song) async {
@@ -470,24 +491,18 @@ class _SaverHomePageState extends State<SaverHomePage> {
                   favorites: _favorites,
                   player: _player,
                   onLogin: () => unawaited(_openLogin()),
-                  onPlay: _playSong,
+                  onPlay: (song, queue, index) => _playFromList(queue, index),
                   onSave: _saveSong,
                   onBatchSave: _batchSaveFavorites,
                 ),
               ],
             ),
           ),
-          ListenableBuilder(
-            listenable: _player,
-            builder: (context, _) {
-              final song = _player.currentSong;
-              if (song == null) return const SizedBox.shrink();
-              return _NowPlayingPanel(
-                player: _player,
-                song: song,
-                onSave: () => unawaited(_saveSong(song)),
-              );
-            },
+          SaverMiniPlayerBar(
+            player: _player,
+            favorites: _favorites,
+            onOpen: () => unawaited(_openNowPlaying()),
+            onOpenQueue: _openQueueSheet,
           ),
         ],
       ),
@@ -586,12 +601,12 @@ class _SaverHomePageState extends State<SaverHomePage> {
               clipBehavior: Clip.antiAlias,
               child: ListTile(
                 contentPadding: const EdgeInsets.fromLTRB(12, 4, 10, 4),
-                leading: CircleAvatar(
-                  backgroundColor: isCurrent ? scheme.primary : scheme.surfaceContainerHighest,
-                  foregroundColor: isCurrent ? scheme.onPrimary : scheme.onSurfaceVariant,
-                  child: isResolving
-                      ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary))
-                      : Icon(isPlaying ? Icons.graphic_eq_rounded : Icons.music_note_rounded, size: 20),
+                leading: SaverSongThumbnail(
+                  artworkUri: song.artworkUri,
+                  size: 52,
+                  isCurrent: isCurrent,
+                  isPlaying: isPlaying,
+                  isResolving: isResolving,
                 ),
                 title: Text(song.displayName, maxLines: 1, overflow: TextOverflow.ellipsis, style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
                 subtitle: Text(
@@ -611,7 +626,7 @@ class _SaverHomePageState extends State<SaverHomePage> {
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
-                onTap: () => unawaited(_playSong(song)),
+                onTap: () => unawaited(_playFromList(_results, index)),
               ),
             );
           },
@@ -651,109 +666,6 @@ class _CenteredMessage extends StatelessWidget {
             Text(subtitle, textAlign: TextAlign.center, style: textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
             if (action != null) ...[const SizedBox(height: 18), action!],
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _NowPlayingPanel extends StatelessWidget {
-  const _NowPlayingPanel({required this.player, required this.song, required this.onSave});
-
-  final SaverPlayerController player;
-  final Song song;
-  final VoidCallback onSave;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final total = player.duration;
-    final totalMs = total?.inMilliseconds ?? 0;
-    final positionMs = player.position.inMilliseconds.clamp(0, totalMs > 0 ? totalMs : 1 << 31);
-    final busy = player.resolving || player.recovering;
-    final canSeek = player.hasUrl && !busy && totalMs > 0;
-    final status = player.resolving
-        ? '正在解析音频地址…'
-        : player.recovering
-            ? '播放中断，正在从断点恢复…'
-            : player.error != null
-                ? player.error!
-                : player.buffering
-                    ? [if (player.qualityLabel != null) player.qualityLabel!, '正在缓冲…'].join(' · ')
-                    : [
-                        if (player.qualityLabel != null) player.qualityLabel!,
-                        if (player.isTrial) '试听片段',
-                        player.completed ? '播放结束' : player.playing ? '正在播放' : '已暂停',
-                      ].join(' · ');
-    return Material(
-      color: scheme.surfaceContainerHigh,
-      elevation: 8,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  IconButton.filled(
-                    onPressed: busy ? null : () => unawaited(player.togglePlayback()),
-                    tooltip: player.error != null ? '重试' : player.playing ? '暂停' : '播放',
-                    icon: busy
-                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                        : Icon(player.error != null ? Icons.refresh_rounded : player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 28),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(song.displayName, maxLines: 1, overflow: TextOverflow.ellipsis, style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
-                        const SizedBox(height: 2),
-                        Text(song.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-                      ],
-                    ),
-                  ),
-                  IconButton(onPressed: onSave, tooltip: '保存高品质音频', icon: const Icon(Icons.save_alt_rounded)),
-                  IconButton(onPressed: () => unawaited(player.stop()), tooltip: '停止并关闭播放条', icon: const Icon(Icons.close_rounded)),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Padding(
-                padding: const EdgeInsets.only(left: 6, right: 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        status,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(color: player.error != null ? scheme.error : scheme.onSurfaceVariant),
-                      ),
-                    ),
-                    if (player.error != null)
-                      TextButton(onPressed: () => unawaited(player.retry()), child: const Text('重试')),
-                  ],
-                ),
-              ),
-              if (!busy && player.error == null)
-                Row(
-                  children: [
-                    Text(_formatDuration(player.position), style: textTheme.labelSmall),
-                    Expanded(
-                      child: Slider(
-                        value: positionMs.toDouble(),
-                        max: totalMs > 0 ? totalMs.toDouble() : 1.0,
-                        onChanged: canSeek ? (value) => unawaited(player.seek(Duration(milliseconds: value.round()))) : null,
-                      ),
-                    ),
-                    Text(_formatDuration(total ?? Duration.zero), style: textTheme.labelSmall),
-                  ],
-                ),
-            ],
-          ),
         ),
       ),
     );

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../data/models/song.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
+import '../utils/playlist_write_payload.dart';
 
 typedef SaverFavoritePlaylistResolver = Future<KugouPlaylistBrief?> Function();
 typedef SaverFavoritePageFetcher =
@@ -13,6 +14,10 @@ typedef SaverFavoritePageFetcher =
       int page,
       int pageSize,
     );
+typedef SaverFavoriteAddAction =
+    Future<bool> Function(String listId, Song song);
+typedef SaverFavoriteRemoveAction =
+    Future<bool> Function(String listId, Song song);
 
 class SaverFavoritesException implements Exception {
   const SaverFavoritesException(this.message);
@@ -68,24 +73,33 @@ class SaverFavoritesController extends ChangeNotifier {
     KugouApiClient? api,
     SaverFavoritePlaylistResolver? resolvePlaylist,
     SaverFavoritePageFetcher? fetchPage,
+    SaverFavoriteAddAction? addFavorite,
+    SaverFavoriteRemoveAction? removeFavorite,
     this.pageSize = 100,
     this.maxPages = 1000,
   }) : assert(pageSize > 0),
        _api = api ?? KugouApiClient(),
        _resolveOverride = resolvePlaylist,
-       _fetchOverride = fetchPage;
+       _fetchOverride = fetchPage,
+       _addOverride = addFavorite,
+       _removeOverride = removeFavorite;
 
   final KugouApiClient _api;
   final SaverFavoritePlaylistResolver? _resolveOverride;
   final SaverFavoritePageFetcher? _fetchOverride;
+  final SaverFavoriteAddAction? _addOverride;
+  final SaverFavoriteRemoveAction? _removeOverride;
   final int pageSize;
   final int maxPages;
 
   SaverFavoritesStatus _status = SaverFavoritesStatus.idle;
   final List<Song> _songs = <Song>[];
   final Set<String> _songIds = <String>{};
+  final Map<String, bool> _favoriteOverrides = <String, bool>{};
+  final Set<String> _favoriteUpdating = <String>{};
   KugouPlaylistBrief? _playlist;
   String? _error;
+  String? _favoriteError;
   String? _loadMoreError;
   bool _loadingMore = false;
   bool _hasMore = false;
@@ -106,6 +120,17 @@ class SaverFavoritesController extends ChangeNotifier {
   bool get hasMore => _hasMore;
   int get totalCount => _totalCount;
   int get loadedCount => _songs.length;
+  String? get favoriteError => _favoriteError;
+
+  /// 当前歌曲是否已在「我喜欢」。已加载的云端收藏与本次会话刚写入的状态合并判断。
+  bool isFavorite(String songId) {
+    final override = _favoriteOverrides[songId];
+    if (override != null) return override;
+    return _songIds.contains(songId);
+  }
+
+  bool isFavoriteUpdating(String songId) =>
+      _favoriteUpdating.contains(songId);
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -154,8 +179,11 @@ class SaverFavoritesController extends ChangeNotifier {
     _status = SaverFavoritesStatus.idle;
     _songs.clear();
     _songIds.clear();
+    _favoriteOverrides.clear();
+    _favoriteUpdating.clear();
     _playlist = null;
     _error = null;
+    _favoriteError = null;
     _loadMoreError = null;
     _loadingMore = false;
     _hasMore = false;
@@ -183,6 +211,7 @@ class SaverFavoritesController extends ChangeNotifier {
     final generation = ++_generation;
     _status = SaverFavoritesStatus.loading;
     _error = null;
+    _favoriteError = null;
     _loadMoreError = null;
     _songs.clear();
     _songIds.clear();
@@ -252,7 +281,12 @@ class SaverFavoritesController extends ChangeNotifier {
     for (final detail in incoming) {
       final song = detail.toSong();
       if (song.id.isEmpty) continue;
-      if (_songIds.add(song.id)) _songs.add(song);
+      if (_songIds.add(song.id)) {
+        _songs.add(song);
+        if (_favoriteOverrides[song.id] == true) {
+          _favoriteOverrides.remove(song.id);
+        }
+      }
     }
   }
 
@@ -322,6 +356,155 @@ class SaverFavoritesController extends ChangeNotifier {
     while (_hasMore && !_disposed) {
       await loadMore();
       if (_loadMoreError != null || !_hasMore) break;
+    }
+  }
+
+  static bool _isFavoriteWriteOk(Map<String, dynamic>? response) {
+    if (response == null) return false;
+    final status = response['status'];
+    if (status != null) return '$status' == '1';
+    final errorCode = response['error_code'];
+    return errorCode == null || '$errorCode' == '0';
+  }
+
+  Future<String> _favoriteListIdForWrite() async {
+    if (_resolvedListId.isNotEmpty) return _resolvedListId;
+    final playlist = await _resolvePlaylist();
+    if (playlist == null) return '';
+    final listId = playlist.listId.isNotEmpty
+        ? playlist.listId
+        : (playlist.globalCollectionId ?? '');
+    if (listId.isEmpty) return '';
+    _resolvedListId = listId;
+    _usingGlobalFallback = playlist.listId.isEmpty;
+    _playlist ??= playlist;
+    return listId;
+  }
+
+  Future<bool> _addFavoriteApi(String listId, Song song) async {
+    final override = _addOverride;
+    if (override != null) return override(listId, song);
+    final response = await _api.addPlaylistTracks(
+      listId,
+      buildTrackAddData(song),
+    );
+    return _isFavoriteWriteOk(response);
+  }
+
+  int? _matchRecordFileId(List<KugouSongDetail> songs, String hash) {
+    for (final detail in songs) {
+      if (detail.hash == hash &&
+          detail.fileId != null &&
+          detail.fileId! > 0) {
+        return detail.fileId;
+      }
+    }
+    return null;
+  }
+
+  /// 删除接口只认歌单记录 fileid，不能直接传歌曲 hash。
+  Future<String> _resolveRecordFileId(String listId, Song song) async {
+    if (song.fileId != null && song.fileId! > 0) {
+      return song.fileId.toString();
+    }
+    try {
+      const lookupPageSize = 200;
+      final first = await _api.getPlaylistSongsByListid(
+        listid: listId,
+        page: 1,
+        pagesize: lookupPageSize,
+        noCache: true,
+      );
+      if (first != null) {
+        final hit = _matchRecordFileId(first.songs, song.id);
+        if (hit != null) return hit.toString();
+        final lastPage = (first.total + lookupPageSize - 1) ~/ lookupPageSize;
+        if (lastPage > 1) {
+          final last = await _api.getPlaylistSongsByListid(
+            listid: listId,
+            page: lastPage,
+            pagesize: lookupPageSize,
+            noCache: true,
+          );
+          final tailHit = _matchRecordFileId(
+            last?.songs ?? const <KugouSongDetail>[],
+            song.id,
+          );
+          if (tailHit != null) return tailHit.toString();
+        }
+      }
+    } catch (e) {
+      debugPrint('[SaverFavorites] 反查收藏记录 fileid 失败: $e');
+    }
+    return song.id;
+  }
+
+  Future<bool> _removeFavoriteApi(String listId, Song song) async {
+    final override = _removeOverride;
+    if (override != null) return override(listId, song);
+    final fileId = await _resolveRecordFileId(listId, song);
+    final response = await _api.deletePlaylistTracks(listId, fileId);
+    return _isFavoriteWriteOk(response);
+  }
+
+  void _applyFavoriteToggle(Song song, bool favorite) {
+    if (favorite) {
+      _favoriteOverrides[song.id] = true;
+      if (_status == SaverFavoritesStatus.ready &&
+          _songIds.add(song.id)) {
+        _songs.add(song);
+        _favoriteOverrides.remove(song.id);
+        if (_totalCount > 0) _totalCount++;
+        if (_serverTotal > 0) _serverTotal++;
+        if (!_hasMore) _totalCount = _songs.length;
+      }
+      return;
+    }
+    _favoriteOverrides[song.id] = false;
+    if (_songIds.remove(song.id)) {
+      _songs.removeWhere((item) => item.id == song.id);
+      if (_totalCount > 0) _totalCount--;
+      if (_serverTotal > 0) _serverTotal--;
+      if (!_hasMore) _totalCount = _songs.length;
+    }
+  }
+
+  /// 红心按钮：把当前歌曲写入或移出账号「我喜欢」；失败回滚并给出可读错误。
+  Future<bool> toggleFavorite(Song song) async {
+    if (!song.supportsLibraryWrite) {
+      _favoriteError = '云盘或本地歌曲不支持写入账号收藏';
+      _notify();
+      return false;
+    }
+    if (_favoriteUpdating.contains(song.id)) return false;
+    final wasFavorite = isFavorite(song.id);
+    _favoriteUpdating.add(song.id);
+    _favoriteError = null;
+    _notify();
+    try {
+      final listId = await _favoriteListIdForWrite();
+      if (listId.isEmpty) {
+        throw const SaverFavoritesException('未找到账号的「我喜欢」歌单');
+      }
+      final ok = wasFavorite
+          ? await _removeFavoriteApi(listId, song)
+          : await _addFavoriteApi(listId, song);
+      if (!ok) {
+        _favoriteError = wasFavorite ? '取消收藏未生效，请稍后重试' : '收藏未生效，请稍后重试';
+        return false;
+      }
+      _applyFavoriteToggle(song, !wasFavorite);
+      return true;
+    } on SaverFavoritesException catch (e) {
+      _favoriteError = e.message;
+      return false;
+    } catch (e) {
+      debugPrint('[SaverFavorites] 收藏操作失败: $e');
+      _favoriteError = '收藏操作失败，请检查网络后重试';
+      return false;
+    } finally {
+      _favoriteUpdating.remove(song.id);
+      _notify();
     }
   }
 
