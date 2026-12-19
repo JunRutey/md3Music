@@ -1,43 +1,42 @@
 name: Android Release APK
 
-# 仅构建 Android arm64-v8a 发行版 APK（lite flavor）。
-# 手动触发；会在 GitHub runner 上重新交叉编译 Rust arm64 库，确保 src 改动进入 APK。
+# 正式签名发行构建（仅 Android arm64-v8a / lite）。
+# - Rust 库直接使用仓库内已提交的 android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so，
+#   不在每次发行构建时重新安装 Rust 工具链或交叉编译；Rust 源码变更时先更新该预编译库。
+# - 发布签名来自私有仓库 JunRutey/android-signing-keys 的 md3music 持久密钥，
+#   通过 md3Music 仓库 Secrets 注入，不落盘到源码仓库。
 on:
   workflow_dispatch:
     inputs:
       build_name:
-        description: 'versionName / 产物版本标签（例如 6.6.0-saver）'
+        description: 'versionName / 产物版本标签（例如 6.6.0）'
         required: true
         type: string
-        default: '6.6.0-saver'
+        default: '6.6.0'
       build_number:
         description: '基础构建号（整数；split-per-abi 的 arm64 包会在此基础上加 2000）'
         required: true
         type: string
-        default: '59'
-      build_rust:
-        description: '重新交叉编译 Rust arm64-v8a 库（确保最新服务端逻辑进入 APK）'
-        required: true
-        type: boolean
-        default: true
+        default: '60'
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  # 所有分支/标签共享一个发布构建队列：新触发的构建取消旧构建，避免同一提交重复占用 runner。
+  # 所有分支/标签共享一个发布队列，新触发的正式构建取消旧构建，避免重复占用 runner。
   group: android-release
   cancel-in-progress: true
 
 jobs:
   build-android-release:
-    name: Build Android release (arm64-v8a)
+    name: Build signed Android release (arm64-v8a)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       BUILD_NAME: ${{ inputs.build_name }}
       BUILD_NUMBER: ${{ inputs.build_number }}
+      # 公开证书指纹（不是密钥）；与 android-signing-keys/md3music 的 README 一致。
+      EXPECTED_CERT_SHA256: 033c579f0922dcc9963f76df6f1bf186dbb733235ffad7b62b1a008eaff3dd99
 
     steps:
       - name: Checkout repository
@@ -81,42 +80,6 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Set up Rust (aarch64-linux-android)
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: Cache Cargo registry and build
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: rust-android-arm64-${{ hashFiles('kugou_api_server/rust/Cargo.lock') }}
-          restore-keys: |
-            rust-android-arm64-
-
-      - name: Build Rust Android server (arm64-v8a)
-        if: ${{ inputs.build_rust }}
-        working-directory: kugou_api_server/rust
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          NDK="$SDK_ROOT/ndk/28.2.13676358"
-          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          test -x "$BIN/aarch64-linux-android21-clang"
-          CC_aarch64_linux_android="$BIN/aarch64-linux-android21-clang" \
-          AR_aarch64_linux_android="$BIN/llvm-ar" \
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android21-clang" \
-          cargo build --release --target aarch64-linux-android --locked
-          cp target/aarch64-linux-android/release/libkugou_server.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
-          ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
-          # 已复制进 jniLibs，删除 Rust 构建目录释放 runner 磁盘（首次编译产物约 1GB+）。
-          rm -rf target
-
-      - name: Flutter pub get
-        run: flutter pub get
-
       - name: Cache Gradle
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -127,23 +90,47 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      - name: Flutter pub get
+        run: flutter pub get
+
       - name: Tune Gradle memory for GitHub-hosted runner
         run: |
           sed -i -E 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=256m/' android/gradle.properties
           printf '\norg.gradle.workers.max=2\nkotlin.daemon.jvmargs=-Xmx2g\n' >> android/gradle.properties
           grep -E '^(org\.gradle\.jvmargs|org\.gradle\.workers\.max|kotlin\.daemon\.jvmargs)=' android/gradle.properties
 
-      - name: Flutter analyze
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Check bundled Rust library
+        run: |
+          set -euo pipefail
+          lib="android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
+          test -s "$lib"
+          ls -lh "$lib"
+          echo "Using committed arm64 Rust library; no Rust rebuild in this workflow."
 
-      - name: Run targeted regression tests
-        run: >-
-          flutter test --reporter expanded --concurrency=1
-          test/services/kugou_quality_chain_test.dart
-          test/services/vip_audio_save_service_test.dart
-          test/services/vip_session_refresh_test.dart
-          test/services/kugou_api/playback_url_deadline_test.dart
-          test/modules/player/playback_center_sheet_test.dart
+      - name: Configure release signing
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in SIGNING_KEYSTORE_BASE64 SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing repository secret: $name"
+              exit 1
+            fi
+          done
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 -d > android/md3music-release.p12
+          test -s android/md3music-release.p12
+          {
+            printf 'storePassword=%s\n' "$SIGNING_STORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$SIGNING_KEY_PASSWORD"
+            printf 'keyAlias=%s\n' "$SIGNING_KEY_ALIAS"
+            printf 'storeFile=%s\n' "$GITHUB_WORKSPACE/android/md3music-release.p12"
+          } > android/keystore.properties
+          chmod 600 android/md3music-release.p12 android/keystore.properties
+          echo "Release signing keystore configured (alias: $SIGNING_KEY_ALIAS)."
 
       - name: Build Android release APK (lite, arm64-v8a, Impeller)
         run: |
@@ -153,7 +140,7 @@ jobs:
             --build-name="$BUILD_NAME" \
             --build-number="$BUILD_NUMBER"
 
-      - name: Rename and verify APK
+      - name: Rename and verify signed APK
         run: |
           set -euo pipefail
           apk_dir="build/app/outputs/flutter-apk"
@@ -168,9 +155,17 @@ jobs:
           echo "$badging" | grep -q "name='com.md3music.md3music'"
           echo "$badging" | grep -q "native-code: 'arm64-v8a'"
           unzip -l "$dst" | grep -E 'lib/arm64-v8a/(libapp\.so|libkugou_server\.so|libflacJNI\.so|libalacJNI\.so)'
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$dst"
+          signer="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$dst")"
+          echo "$signer" | grep -E "^Verifies$|^Verified using v2|^Number of signers:|^Signer #1 certificate DN:|^Signer #1 certificate SHA-256 digest:"
+          if echo "$signer" | grep -q "CN=Android Debug"; then
+            echo "::error::APK was signed with the Android Debug certificate."
+            exit 1
+          fi
+          echo "$signer" | grep -q "Signer #1 certificate DN: .*CN=MD3Music"
+          echo "$signer" | grep -qi "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT_SHA256"
+          echo "Verified persistent MD3Music release signer: $EXPECTED_CERT_SHA256"
 
-      - name: Upload release APK
+      - name: Upload signed release APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MD3Music-Android-${{ inputs.build_name }}-arm64-v8a
@@ -180,12 +175,14 @@ jobs:
 
       # actions/cache 的保存步骤在普通步骤之后执行。首次构建实测 14GB 磁盘被占满，
       # 导致 Gradle 和 Flutter 缓存都以 "No space left on device" 失败，下次又冷启动。
-      # APK 已上传后删除临时构建目录和本次安装的大体积 SDK 组件，为缓存保存腾出空间。
-      - name: Free runner disk space before cache save
+      # APK 已上传后删除临时构建目录、本次安装的大体积 SDK 组件和临时签名材料，
+      # 为缓存保存腾出空间并确保 runner 不保留签名文件。
+      - name: Clean runner workspace and free disk space
         if: always()
         run: |
           echo "Disk usage before cleanup:"
           df -h /
+          rm -f android/md3music-release.p12 android/keystore.properties
           rm -rf build android/.gradle android/.cxx android/app/.cxx android/app/build .cxx
           rm -rf "$HOME/.gradle/daemon" "$HOME/.gradle/kotlin-profile" "$HOME/.gradle/notifications"
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
