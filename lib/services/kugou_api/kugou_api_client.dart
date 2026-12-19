@@ -775,6 +775,7 @@ class KugouApiClient {
       _token = token;
       _userid = uid;
       _vipToken = await secure.read(key: 'kugou_vip_token_$userid');
+      _t1 = await secure.read(key: 'kugou_t1_$userid');
 
       await prefs.setString('kugou_current_userid', uid);
       return true;

@@ -60,8 +60,15 @@ class SaverAuthController extends ChangeNotifier {
         vipToken: vipToken,
         t1: t1,
       );
+      debugPrint(
+        '[SaverAuth] 登录凭证已保存 hasVip=${_api.hasVipToken} '
+        'hasT1=${_api.t1 != null}',
+      );
       if (!_api.hasVipToken) {
         await _api.refreshSession();
+        debugPrint(
+          '[SaverAuth] VIP 凭证补齐结果 hasVip=${_api.hasVipToken}',
+        );
       }
       if (!_api.hasVipToken) {
         _lastError = '登录成功，但未取得 VIP 凭证；请退出后改用手机验证码登录';
