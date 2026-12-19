@@ -43,6 +43,9 @@ class SaverAuthController extends ChangeNotifier {
       await _api.refreshSession();
       _refreshing = false;
       debugPrint('[VIP-DIAG] initialize after refresh hasVip=${_api.hasVipToken}');
+      if (!_api.hasVipToken) {
+        await _api.logAuthDiagnostics();
+      }
     }
     _initializing = false;
     _notify();
@@ -58,10 +61,20 @@ class SaverAuthController extends ChangeNotifier {
     _lastError = null;
     _notify();
     try {
+      final initialToken = token;
+      debugPrint(
+        '[VIP-DIAG] adoptLogin tokenLen=${initialToken.length} '
+        'tokenHex32=${RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(initialToken)} '
+        'userid=$userid vipLen=${vipToken?.length ?? 0}',
+      );
       await _api.setLoginCookies(token, userid, vipToken: vipToken);
       if (!_api.hasVipToken) {
         await _api.refreshSession();
       }
+      debugPrint(
+        '[VIP-DIAG] adoptLogin done hasVip=${_api.hasVipToken} '
+        'tokenLen=${_api.token?.length ?? 0}',
+      );
       return _api.isLoggedIn;
     } catch (e) {
       debugPrint('[SaverAuth] 保存登录凭证失败: $e');
@@ -85,6 +98,9 @@ class SaverAuthController extends ChangeNotifier {
     debugPrint(
       '[VIP-DIAG] manual refresh done loggedIn=${_api.isLoggedIn} hasVip=${_api.hasVipToken}',
     );
+    if (!_api.hasVipToken) {
+      await _api.logAuthDiagnostics();
+    }
     _notify();
     return _api.hasVipToken;
   }

@@ -4288,6 +4288,29 @@ class KugouApiClient {
     return isLoggedIn && hasVipToken;
   }
 
+  /// 仅用于排障：输出不含凭证明文的登录态摘要，并探测当前 token 对
+  /// 普通用户态接口是否仍然有效。
+  Future<void> logAuthDiagnostics() async {
+    final t = _token ?? '';
+    final isHex32 = RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(t);
+    debugPrint(
+      '[VIP-DIAG] auth tokenLen=${t.length} tokenHex32=$isHex32 '
+      'userid=$_userid dfidLoaded=${_dfid != null} vipLen=${_vipToken?.length ?? 0}',
+    );
+    final detail = await _getAllowNonOk(KugouEndpoints.userDetail, noCache: true);
+    final detailData = detail?['data'];
+    debugPrint(
+      '[VIP-DIAG] userDetail status=${detail?['status']} error_code=${detail?['error_code']} '
+      'hasData=${detailData is Map && detailData.isNotEmpty}',
+    );
+    final vip = await _getAllowNonOk(KugouEndpoints.userVipDetail, noCache: true);
+    final vipData = vip?['data'];
+    debugPrint(
+      '[VIP-DIAG] vipDetail status=${vip?['status']} error_code=${vip?['error_code']} '
+      'dataKeys=${vipData is Map ? vipData.keys.toList() : null}',
+    );
+  }
+
   /// 解析 HTTP `Set-Cookie` 头：只取每条 cookie 的 name=value，忽略 Path 等属性。
   static Map<String, String> _parseSetCookieMap(List<String> headers) {
     final result = <String, String>{};
