@@ -671,16 +671,21 @@ class _NowPlayingPanel extends StatelessWidget {
     final total = player.duration;
     final totalMs = total?.inMilliseconds ?? 0;
     final positionMs = player.position.inMilliseconds.clamp(0, totalMs > 0 ? totalMs : 1 << 31);
-    final canSeek = player.hasUrl && !player.resolving && totalMs > 0;
+    final busy = player.resolving || player.recovering;
+    final canSeek = player.hasUrl && !busy && totalMs > 0;
     final status = player.resolving
         ? '正在解析音频地址…'
-        : player.error != null
-            ? player.error!
-            : [
-                if (player.qualityLabel != null) player.qualityLabel!,
-                if (player.isTrial) '试听片段',
-                player.completed ? '播放结束' : player.playing ? '正在播放' : '已暂停',
-              ].join(' · ');
+        : player.recovering
+            ? '播放中断，正在从断点恢复…'
+            : player.error != null
+                ? player.error!
+                : player.buffering
+                    ? [if (player.qualityLabel != null) player.qualityLabel!, '正在缓冲…'].join(' · ')
+                    : [
+                        if (player.qualityLabel != null) player.qualityLabel!,
+                        if (player.isTrial) '试听片段',
+                        player.completed ? '播放结束' : player.playing ? '正在播放' : '已暂停',
+                      ].join(' · ');
     return Material(
       color: scheme.surfaceContainerHigh,
       elevation: 8,
@@ -694,11 +699,11 @@ class _NowPlayingPanel extends StatelessWidget {
               Row(
                 children: [
                   IconButton.filled(
-                    onPressed: player.resolving ? null : () => unawaited(player.togglePlayback()),
-                    tooltip: player.playing ? '暂停' : '播放',
-                    icon: player.resolving
+                    onPressed: busy ? null : () => unawaited(player.togglePlayback()),
+                    tooltip: player.error != null ? '重试' : player.playing ? '暂停' : '播放',
+                    icon: busy
                         ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                        : Icon(player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 28),
+                        : Icon(player.error != null ? Icons.refresh_rounded : player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 28),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -733,7 +738,7 @@ class _NowPlayingPanel extends StatelessWidget {
                   ],
                 ),
               ),
-              if (!player.resolving && player.error == null)
+              if (!busy && player.error == null)
                 Row(
                   children: [
                     Text(_formatDuration(player.position), style: textTheme.labelSmall),
