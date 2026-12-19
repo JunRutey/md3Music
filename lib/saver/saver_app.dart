@@ -577,7 +577,7 @@ class _SaverHomePageState extends State<SaverHomePage> {
       return const _CenteredMessage(
         icon: Icons.library_music_outlined,
         title: '搜索歌曲，即可播放或保存',
-        subtitle: '只保留：搜索 · 播放 · 保存高品质音频',
+        subtitle: '支持账号收藏、带封面的精简播放器、切歌、红心收藏与高品质保存',
       );
     }
     if (_results.isEmpty) {

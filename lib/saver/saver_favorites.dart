@@ -105,6 +105,7 @@ class SaverFavoritesController extends ChangeNotifier {
   bool _hasMore = false;
   bool _disposed = false;
   int _generation = 0;
+  int _favoriteEpoch = 0;
   int _nextPage = 1;
   int _totalCount = 0;
   int _serverTotal = 0;
@@ -176,6 +177,7 @@ class SaverFavoritesController extends ChangeNotifier {
   /// 清空当前账号的收藏视图并作废在途请求。
   void clear() {
     _generation++;
+    _favoriteEpoch++;
     _status = SaverFavoritesStatus.idle;
     _songs.clear();
     _songIds.clear();
@@ -478,6 +480,7 @@ class SaverFavoritesController extends ChangeNotifier {
     }
     if (_favoriteUpdating.contains(song.id)) return false;
     final wasFavorite = isFavorite(song.id);
+    final favoriteEpoch = _favoriteEpoch;
     _favoriteUpdating.add(song.id);
     _favoriteError = null;
     _notify();
@@ -493,6 +496,7 @@ class SaverFavoritesController extends ChangeNotifier {
         _favoriteError = wasFavorite ? '取消收藏未生效，请稍后重试' : '收藏未生效，请稍后重试';
         return false;
       }
+      if (_disposed || favoriteEpoch != _favoriteEpoch) return false;
       _applyFavoriteToggle(song, !wasFavorite);
       return true;
     } on SaverFavoritesException catch (e) {
