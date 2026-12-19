@@ -172,7 +172,7 @@ void main() {
         const Duration(seconds: 5),
       );
       expect(recoveryBudget.attempts, 3);
-      expect(adapter.playbackUrlRequestCount, 7);
+      expect(adapter.playbackUrlRequestCount, 5);
 
       await player.pause();
       adapter.releaseSuccess();
@@ -181,7 +181,7 @@ void main() {
       expect(player.isPlaying, isFalse);
       expect(player.currentSong?.id, song.id);
       expect(audio.playCommandCount, 1);
-      expect(adapter.playbackUrlRequestCount, 7);
+      expect(adapter.playbackUrlRequestCount, 5);
       expect(recoveryBudget.tryConsume(song.id), isFalse);
     } finally {
       adapter.releaseSuccess();
@@ -254,23 +254,23 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       player.didChangeAppLifecycleState(AppLifecycleState.paused);
-      await adapter.ninePlaybackUrlRequests.future.timeout(
+      await adapter.sixPlaybackUrlRequests.future.timeout(
         const Duration(seconds: 5),
       );
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
       expect(recoveryBudget.attempts, 3);
-      expect(adapter.playbackUrlRequestCount, 9);
+      expect(adapter.playbackUrlRequestCount, 6);
       expect(player.resolveError, '播放失败，请重试');
       expect(player.currentSong?.id, song.id);
       expect(audio.playCommandCount, 1);
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(adapter.playbackUrlRequestCount, 9);
+      expect(adapter.playbackUrlRequestCount, 6);
 
       player.didChangeAppLifecycleState(AppLifecycleState.resumed);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(recoveryBudget.attempts, 3);
-      expect(adapter.playbackUrlRequestCount, 9);
+      expect(adapter.playbackUrlRequestCount, 6);
     } finally {
       player.dispose();
       await audio.dispose();
@@ -1501,7 +1501,7 @@ void main() {
 }
 
 class _CountingFailureAdapter implements HttpClientAdapter {
-  final Completer<void> ninePlaybackUrlRequests = Completer<void>();
+  final Completer<void> sixPlaybackUrlRequests = Completer<void>();
   int playbackUrlRequestCount = 0;
 
   @override
@@ -1513,9 +1513,10 @@ class _CountingFailureAdapter implements HttpClientAdapter {
     if (options.uri.path == '/song/url' ||
         options.uri.path == '/song/url/new') {
       playbackUrlRequestCount++;
-      if (playbackUrlRequestCount >= 9 &&
-          !ninePlaybackUrlRequests.isCompleted) {
-        ninePlaybackUrlRequests.complete();
+      // 每轮失败恢复发 2 个请求（降级链首 + standard 兜底），3 轮预算共 6 个。
+      if (playbackUrlRequestCount >= 6 &&
+          !sixPlaybackUrlRequests.isCompleted) {
+        sixPlaybackUrlRequests.complete();
       }
     }
     return ResponseBody.fromString(
@@ -1536,7 +1537,10 @@ class _SuccessfulPlaybackRecoveryAdapter implements HttpClientAdapter {
 
   final bool holdPlaybackUrl;
   final Completer<void> firstPlaybackUrlRequested = Completer<void>();
-  final Completer<ResponseBody> _heldPlaybackUrl = Completer<ResponseBody>();
+  // 放行用信号量，不共享 ResponseBody：多个请求复用同一个 ResponseBody 时，
+  // 第二个订阅者会抛 "Stream has already been listened to"，并在 dio 内部
+  // 留下无人处理的 receiveTimeout 定时器（测试结束后才炸成 LateError）。
+  final Completer<void> _holdSignal = Completer<void>();
   int playbackUrlRequestCount = 0;
 
   @override
@@ -1551,8 +1555,19 @@ class _SuccessfulPlaybackRecoveryAdapter implements HttpClientAdapter {
       if (!firstPlaybackUrlRequested.isCompleted) {
         firstPlaybackUrlRequested.complete();
       }
-      if (holdPlaybackUrl) return _heldPlaybackUrl.future;
-      return ResponseBody.fromString(
+      if (holdPlaybackUrl) await _holdSignal.future;
+      return _successfulPlaybackBody();
+    }
+    return ResponseBody.fromString(
+      '{}',
+      200,
+      headers: const {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  ResponseBody _successfulPlaybackBody() => ResponseBody.fromString(
         jsonEncode({
           'data': {
             'url': ['https://media.example/recovered.mp3'],
@@ -1564,32 +1579,10 @@ class _SuccessfulPlaybackRecoveryAdapter implements HttpClientAdapter {
           Headers.contentTypeHeader: [Headers.jsonContentType],
         },
       );
-    }
-    return ResponseBody.fromString(
-      '{}',
-      200,
-      headers: const {
-        Headers.contentTypeHeader: [Headers.jsonContentType],
-      },
-    );
-  }
 
   void releasePlaybackUrl() {
-    if (_heldPlaybackUrl.isCompleted) return;
-    _heldPlaybackUrl.complete(
-      ResponseBody.fromString(
-        jsonEncode({
-          'data': {
-            'url': ['https://media.example/recovered.mp3'],
-            'quality': '128',
-          },
-        }),
-        200,
-        headers: const {
-          Headers.contentTypeHeader: [Headers.jsonContentType],
-        },
-      ),
-    );
+    if (_holdSignal.isCompleted) return;
+    _holdSignal.complete();
   }
 
   @override
@@ -1598,7 +1591,9 @@ class _SuccessfulPlaybackRecoveryAdapter implements HttpClientAdapter {
 
 class _FailRecoveryThenHoldSuccessAdapter implements HttpClientAdapter {
   final Completer<void> heldSuccessRequested = Completer<void>();
-  final Completer<ResponseBody> _heldSuccess = Completer<ResponseBody>();
+  // 与 _SuccessfulPlaybackRecoveryAdapter 相同：放行信号 + 每请求独立
+  // ResponseBody，避免共享响应流被二次订阅抛错。
+  final Completer<void> _holdSignal = Completer<void>();
   int playbackUrlRequestCount = 0;
 
   @override
@@ -1610,7 +1605,9 @@ class _FailRecoveryThenHoldSuccessAdapter implements HttpClientAdapter {
     if (options.uri.path == '/song/url' ||
         options.uri.path == '/song/url/new') {
       playbackUrlRequestCount++;
-      if (playbackUrlRequestCount <= 6) {
+      // 每轮失败恢复发 2 个请求（降级链首 + standard 兜底）：
+      // 第 1~4 个返回失败 = 前两轮预算，第 5 个 = 第三轮首个请求（挂起）。
+      if (playbackUrlRequestCount <= 4) {
         return ResponseBody.fromString(
           '{"error":"temporary"}',
           503,
@@ -1619,11 +1616,12 @@ class _FailRecoveryThenHoldSuccessAdapter implements HttpClientAdapter {
           },
         );
       }
-      if (playbackUrlRequestCount == 7) {
+      if (playbackUrlRequestCount == 5) {
         if (!heldSuccessRequested.isCompleted) {
           heldSuccessRequested.complete();
         }
-        return _heldSuccess.future;
+        await _holdSignal.future;
+        return _lateRecoveryBody();
       }
       return ResponseBody.fromString(
         '{"error":"unexpected extra recovery"}',
@@ -1642,10 +1640,7 @@ class _FailRecoveryThenHoldSuccessAdapter implements HttpClientAdapter {
     );
   }
 
-  void releaseSuccess() {
-    if (_heldSuccess.isCompleted) return;
-    _heldSuccess.complete(
-      ResponseBody.fromString(
+  ResponseBody _lateRecoveryBody() => ResponseBody.fromString(
         jsonEncode({
           'data': {
             'url': ['https://media.example/late-recovery.mp3'],
@@ -1656,8 +1651,11 @@ class _FailRecoveryThenHoldSuccessAdapter implements HttpClientAdapter {
         headers: const {
           Headers.contentTypeHeader: [Headers.jsonContentType],
         },
-      ),
-    );
+      );
+
+  void releaseSuccess() {
+    if (_holdSignal.isCompleted) return;
+    _holdSignal.complete();
   }
 
   @override
