@@ -1529,6 +1529,10 @@ class MainActivity : FlutterActivity() {
         // headless 引擎（那里没有查看器界面），故只在这里注册一次。
         ImageSaverPlugin(this).register(flutterEngine)
 
+        // VIP 高品质音频落盘：Dart 侧已完成 VIP 校验与原始音频下载，这里只负责把
+        // 临时文件写入公共音乐库（Music/MD3Music），供第三方播放器扫描播放。
+        VipAudioSaverPlugin(this).register(flutterEngine)
+
         // 注册桌面小组件 MethodChannel：Flutter 侧推送播放状态到 AppWidget
         HomeWidgetChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
 

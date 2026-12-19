@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 
 pub fn handle(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
     let hash = q_str(q, "hash", "").to_ascii_lowercase();
-    let ppage_id = q_str(q, "ppage_id", "356753938,823673182,967485191");
+    // 不再注入收藏页 ppage_id 默认值：历史上它被用来尝试解锁已收藏的无版权
+    // 歌曲，属于无 VIP 权益旁路。只有调用方明确传入时才透传。
+    let ppage_id = q_str(q, "ppage_id", "");
     // JS `params.quality || 128` 保留字符串（'128'/'320'/'flac'/'high'）。
     // 不能用 q_num：'flac'/'high' 解析失败会回落 128，导致始终最低音质。
     let quality = q_str(q, "quality", "128");
@@ -117,7 +119,7 @@ pub fn handle(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
         }
     };
 
-    let pm = json!({
+    let mut pm = json!({
         "album_id": q_num(q, "album_id", 0),
         "area_code": 1,
         "hash": hash,
@@ -131,11 +133,15 @@ pub fn handle(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
         "cmd": 26,
         "pidversion": 3001,
         "IsFreePart": if q.get("free_part").is_some() { 1 } else { 0 },
-        "ppage_id": ppage_id,
         "cdnBackup": 1,
         "module": "",
         "clientver": 11430,
     });
+    if !ppage_id.is_empty() {
+        if let Some(obj) = pm.as_object_mut() {
+            obj.insert("ppage_id".to_string(), json!(ppage_id));
+        }
+    }
 
     // cookie merge: Object.assign({devices...}, params.cookie)
     let mut cookie = q_cookie(q);

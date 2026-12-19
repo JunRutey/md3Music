@@ -41,6 +41,14 @@ void main() {
       expect(KugouApiClient.qualityRank(KugouQuality.high), 1);
       expect(KugouApiClient.qualityRank(KugouQuality.standard), 0);
     });
+
+    test('VIP 高品质落盘只接受无损及以上', () {
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.viperTape), isTrue);
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.hires), isTrue);
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.lossless), isTrue);
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.high), isFalse);
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.standard), isFalse);
+    });
   });
 
   group('蝰蛇母带标签', () {

@@ -72,7 +72,9 @@ void main() {
     );
 
     expect(result, isNull);
-    expect(requests, 3);
+    // 已移除收藏页 ppage_id 解锁兜底：只剩降级链里的 standard 一次 + 末尾
+    // standard 兜底一次，共 2 次请求，不再额外发收藏页旁路请求。
+    expect(requests, 2);
   });
 
   test('本地服务过载响应后立即停止音质和试听回退', () async {

@@ -42,8 +42,8 @@ class _ApiDownAdapter implements HttpClientAdapter {
   }
 }
 
-/// 前 N 次 /song/url（不含收藏页兜底）返回 502，之后返回空 url 的「解析失败」
-/// 响应，用于验证断网→恢复事件会触发自动续播（重试计数增长）。
+/// 前 N 次 /song/url 返回 502，之后返回空 url 的「解析失败」响应，用于验证
+/// 断网→恢复事件会触发自动续播（重试计数增长）。
 class _RecoverableAdapter implements HttpClientAdapter {
   int playbackUrlRequests = 0;
   final int failFirstN;
@@ -59,11 +59,8 @@ class _RecoverableAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    // 只统计主解析请求（收藏页兜底带 ppage_id，单独计数会掩盖主链轮次）。
-    final queryPpage = options.queryParameters['ppage_id'];
-    final isMainSongUrl =
-        options.path == '/song/url' &&
-        (queryPpage == null || queryPpage.isEmpty);
+    // 收藏页 ppage_id 解锁兜底已移除，/song/url 请求全部属于正常降级链。
+    final isMainSongUrl = options.path == '/song/url';
     if (!options.path.contains('/song/url')) {
       // 非播放链接请求：给一个可解析的空结果，避免干扰主链断言。
       return ResponseBody.fromString(

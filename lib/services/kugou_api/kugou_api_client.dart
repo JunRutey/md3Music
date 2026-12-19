@@ -1080,7 +1080,6 @@ class KugouApiClient {
     String? albumId,
     String? albumAudioId,
     bool downgrade = true,
-    String? ppageId,
     CancelToken? cancelToken,
     void Function(PlaybackUrlLocalFailure failure)? onLocalFailure,
   }) async {
@@ -1090,12 +1089,12 @@ class KugouApiClient {
     };
     if (albumId != null) params['album_id'] = albumId;
     if (albumAudioId != null) params['album_audio_id'] = albumAudioId;
-    if (ppageId != null) params['ppage_id'] = ppageId;
 
     // VIP 用户优先用 /song/url/new（→ /v6/priv_url），它会读取
     // Authorization 头里的 vip_token，能拿到完整音质。
     // 如果 _getSongUrlNew 因 priv_status=0 / fail_process 等返回 null，
-    // 继续走 /song/url 兜底，让 ppage_id（收藏页）有机会解锁已收藏的无版权歌曲。
+    // 继续走 /song/url 兜底，但只接受账号真实可用的音质，不再通过收藏页
+    // 等旁路尝试解锁无版权/无权益歌曲。
     if (hasVipToken) {
       final vipUrl = await _getSongUrlNew(
         hash,
@@ -1458,29 +1457,8 @@ class KugouApiClient {
         );
       }
 
-      // 已收藏无版权歌曲兜底：用 ppage_id=356753938（收藏页）尝试获取完整播放链接。
-      // 酷狗约定：歌曲被收藏后，即便无版权也可通过该 page_id 解锁播放。
-      // 必须放在 free_part 试听兜底之前，否则试听 URL 会抢先返回 30s 片段。
-      // 参考 EchoMusic 的 resolver.ts 中 getSongUrl(track.hash, '', 356753938) 实现。
-      if (cancelToken.isCancelled) return null;
-      try {
-        final result = await getSongUrl(
-          hash,
-          quality: KugouQuality.standard,
-          albumId: albumId,
-          albumAudioId: albumAudioId,
-          downgrade: false,
-          ppageId: '356753938',
-          cancelToken: cancelToken,
-          onLocalFailure: stopAfterLocalFailure,
-        );
-        if (result != null && result.url.isNotEmpty && !result.isTrial) {
-          return result;
-        }
-      } catch (_) {}
-
-      // 最后尝试带降级的 standard 请求
-      // （会走 free_part=1 的 30s 试听兜底）
+      // 最后尝试带降级的 standard 请求（官方试听兜底会标记 isTrial，
+      // 上层必须继续按试听处理；本方法不会把试听伪装成完整音频）。
       if (cancelToken.isCancelled) return null;
       try {
         return await getSongUrl(
@@ -1498,6 +1476,41 @@ class KugouApiClient {
     } finally {
       deadline.cancel();
     }
+  }
+
+  /// 是否属于无损或更高音质（无损 FLAC / Hi-Res / 蝰蛇母带）。
+  ///
+  /// 320/128 等有损档位不在此列；VIP 高品质落盘只接受这一范围，避免把
+  /// 降级后的有损音频误当作“无损”保存。
+  static bool isLosslessOrBetter(String quality) =>
+      qualityRank(quality) >= qualityRank(KugouQuality.lossless);
+
+  /// 为已登录且持有 `vip_token` 的账号解析最高可用的无损及以上音频地址。
+  ///
+  /// 尝试顺序由 [getSongUrlWithFallback] 固定为：蝰蛇母带 → Hi-Res → 无损 →
+  /// 320 → 128。返回前再次核对：
+  /// - 必须已登录且存在非空 `vip_token`（没有 VIP 凭证直接拒绝，不发请求）；
+  /// - 必须不是试听片段；
+  /// - 服务端回写的实际音质必须达到无损（FLAC）或更高。
+  /// 任一条件不满足返回 null，由调用方给出明确失败原因。
+  Future<KugouPlayUrl?> getVipHighQualityUrl(
+    String hash, {
+    String? albumId,
+    String? albumAudioId,
+    Duration totalTimeout = const Duration(seconds: 60),
+  }) async {
+    await _ensureInitialized();
+    if (!isLoggedIn || !hasVipToken) return null;
+    final result = await getSongUrlWithFallback(
+      hash,
+      quality: KugouQuality.viperTape,
+      albumId: albumId,
+      albumAudioId: albumAudioId,
+      totalTimeout: totalTimeout,
+    );
+    if (result == null || result.url.isEmpty || result.isTrial) return null;
+    if (!isLosslessOrBetter(result.quality)) return null;
+    return result;
   }
 
   /// 查询歌曲实际可用的音质集合。

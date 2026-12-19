@@ -20,6 +20,7 @@ import '../../widgets/player_volume_slider.dart';
 import 'audio_quality_dialog.dart';
 import 'dlna_cast_sheet.dart';
 import 'song_info_page.dart';
+import 'vip_audio_save_dialog.dart';
 
 /// 播放与输出面板：投屏 / 输出（含系统妙播）/ 音质，三件事一个入口。
 ///
@@ -202,11 +203,19 @@ class _PlaybackCenterSheetState extends State<PlaybackCenterSheet> {
           const Divider(height: 1),
           ListenableBuilder(
             listenable: player,
-            builder: (context, _) => PlaybackQualitySection(
-              selected: player.audioQuality,
-              locked: _songIsLocal(player),
-              onSelected: player.setAudioQuality,
-            ),
+            builder: (context, _) {
+              final Song? song = player.currentSong;
+              final bool canSaveVipAudio =
+                  song != null && song.isOnline && !song.isCloud;
+              return PlaybackQualitySection(
+                selected: player.audioQuality,
+                locked: _songIsLocal(player),
+                onSelected: player.setAudioQuality,
+                onSaveVipAudio: canSaveVipAudio
+                    ? () => showVipAudioSaveDialog(context, song: song!)
+                    : null,
+              );
+            },
           ),
         ],
       ),
@@ -743,12 +752,15 @@ class PlaybackQualitySection extends StatelessWidget {
     required this.locked,
     required this.onSelected,
     this.qualities = kPlayerAudioQualities,
+    this.onSaveVipAudio,
   });
 
   final List<AudioQuality> qualities;
   final AudioQuality selected;
   final bool locked;
   final ValueChanged<AudioQuality> onSelected;
+  /// 非空时在音质区下方显示「保存高品质音频」入口；仅在线歌曲提供。
+  final VoidCallback? onSaveVipAudio;
 
   @override
   Widget build(BuildContext context) {
@@ -811,6 +823,17 @@ class PlaybackQualitySection extends StatelessWidget {
               ],
             ),
           ),
+          if (onSaveVipAudio != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                onPressed: onSaveVipAudio,
+                icon: const Icon(Icons.save_alt),
+                label: const Text('保存高品质音频'),
+              ),
+            ),
+          ],
         ],
       ),
     );

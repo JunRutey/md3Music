@@ -1,0 +1,528 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../../data/models/song.dart';
+import '../../services/kugou_api/kugou_api_client.dart';
+import '../../services/kugou_api/kugou_models.dart';
+
+/// VIP 高品质音频落盘阶段。
+enum VipAudioSaveStage {
+  idle,
+  resolving,
+  downloading,
+  publishing,
+  completed,
+  failed,
+  canceled,
+}
+
+/// 一次 VIP 高品质音频保存的结果。
+class VipAudioSaveResult {
+  const VipAudioSaveResult._({
+    required this.success,
+    this.path,
+    this.fileName,
+    this.qualityLabel,
+    this.error,
+    this.canceled = false,
+  });
+
+  final bool success;
+  final String? path;
+  final String? fileName;
+  final String? qualityLabel;
+  final String? error;
+  final bool canceled;
+
+  factory VipAudioSaveResult.success({
+    required String path,
+    required String fileName,
+    required String qualityLabel,
+  }) => VipAudioSaveResult._(
+    success: true,
+    path: path,
+    fileName: fileName,
+    qualityLabel: qualityLabel,
+  );
+
+  factory VipAudioSaveResult.failure(String message) =>
+      VipAudioSaveResult._(success: false, error: message);
+
+  factory VipAudioSaveResult.canceled() =>
+      const VipAudioSaveResult._(success: false, canceled: true);
+}
+
+class _VipAudioSaveFailure implements Exception {
+  const _VipAudioSaveFailure(this.message);
+  final String message;
+}
+
+/// 已知可落盘的音频扩展名。
+const Set<String> kVipAudioExtensions = <String>{
+  'flac',
+  'mp3',
+  'ogg',
+  'opus',
+  'm4a',
+  'aac',
+  'wav',
+  'ape',
+  'wv',
+  'dsf',
+  'aiff',
+  'aif',
+};
+
+/// 清理文件名主干：去掉 Windows/Android 都不接受的路径字符和控制字符。
+String sanitizeVipAudioFileStem(String raw) {
+  var s = raw
+      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  s = s.replaceAll(RegExp(r'[. ]+$'), '');
+  if (s.isEmpty) s = '未命名音频';
+  const reserved = <String>{
+    'CON', 'PRN', 'AUX', 'NUL',
+    'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+    'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+  };
+  if (reserved.contains(s.toUpperCase())) s = '_$s';
+  if (s.runes.length > 120) {
+    s = String.fromCharCodes(s.runes.take(120)).trim();
+  }
+  return s.isEmpty ? '未命名音频' : s;
+}
+
+/// 生成第三方播放器可读的文件名：`歌手 - 歌名 [音质].扩展名`。
+String buildVipAudioFileName({
+  required String title,
+  required String artist,
+  required String qualityLabel,
+  required String extension,
+}) {
+  final cleanTitle = sanitizeVipAudioFileStem(title);
+  final cleanArtist = isUnknownArtist(artist)
+      ? ''
+      : sanitizeVipAudioFileStem(artist);
+  final cleanQuality = sanitizeVipAudioFileStem(qualityLabel);
+  final cleanExt = extension.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  final safeExt = cleanExt.isEmpty ? 'flac' : cleanExt;
+  final stem = cleanArtist.isEmpty
+      ? '$cleanTitle [$cleanQuality]'
+      : '$cleanArtist - $cleanTitle [$cleanQuality]';
+  return '${sanitizeVipAudioFileStem(stem)}.$safeExt';
+}
+
+/// 扩展名 → MIME（Android MediaStore 与原生落盘共用同一口径）。
+String mimeTypeForAudioExtension(String extension) {
+  switch (extension.toLowerCase()) {
+    case 'flac':
+      return 'audio/flac';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'opus':
+      return 'audio/opus';
+    case 'm4a':
+    case 'mp4':
+      return 'audio/mp4';
+    case 'aac':
+      return 'audio/aac';
+    case 'wav':
+      return 'audio/wav';
+    case 'ape':
+      return 'audio/x-ape';
+    case 'wv':
+      return 'audio/x-wavpack';
+    case 'dsf':
+      return 'audio/dsd';
+    case 'aiff':
+    case 'aif':
+      return 'audio/aiff';
+    default:
+      return 'audio/flac';
+  }
+}
+
+String? _asciiAt(List<int> bytes, int start, int length) {
+  if (bytes.length < start + length) return null;
+  return String.fromCharCodes(bytes.sublist(start, start + length));
+}
+
+/// 根据文件头魔数识别音频格式；识别不出时再看 URL 后缀与 Content-Type。
+///
+/// 只做容器/编码格式判断，不解析音频内容、不解密任何私有加密格式。
+String detectVipAudioExtension(
+  List<int> headerBytes, {
+  String? url,
+  String? contentType,
+}) {
+  final magic = _asciiAt(headerBytes, 0, 4);
+  if (magic == 'fLaC') return 'flac';
+  if (magic == 'OggS') return 'ogg';
+  if (magic == 'RIFF') return 'wav';
+  if (magic == 'MAC ') return 'ape';
+  if (magic == 'wvpk') return 'wv';
+  if (magic == 'DSD ') return 'dsf';
+  if (magic == 'FORM') return 'aiff';
+  if (_asciiAt(headerBytes, 4, 4) == 'ftyp') return 'm4a';
+  if (headerBytes.length >= 3 &&
+      headerBytes[0] == 0x49 &&
+      headerBytes[1] == 0x44 &&
+      headerBytes[2] == 0x33) {
+    final mime = contentType?.toLowerCase() ?? '';
+    if (mime.contains('flac')) return 'flac';
+    return 'mp3';
+  }
+  if (headerBytes.length >= 2 &&
+      headerBytes[0] == 0xFF &&
+      (headerBytes[1] & 0xE0) == 0xE0) {
+    final mime = contentType?.toLowerCase() ?? '';
+    return mime.contains('aac') ? 'aac' : 'mp3';
+  }
+
+  final path = Uri.tryParse(url ?? '')?.path ?? '';
+  final dot = path.lastIndexOf('.');
+  if (dot > 0 && dot < path.length - 1) {
+    final ext = path.substring(dot + 1).toLowerCase();
+    if (kVipAudioExtensions.contains(ext)) return ext;
+  }
+
+  final mime = (contentType ?? '').toLowerCase();
+  if (mime.contains('flac')) return 'flac';
+  if (mime.contains('mpeg') || mime.contains('mp3')) return 'mp3';
+  if (mime.contains('ogg')) return 'ogg';
+  if (mime.contains('opus')) return 'opus';
+  if (mime.contains('mp4') || mime.contains('m4a')) return 'm4a';
+  if (mime.contains('aac')) return 'aac';
+  if (mime.contains('wav')) return 'wav';
+  if (mime.contains('ape')) return 'ape';
+  if (mime.contains('wavpack')) return 'wv';
+  if (mime.contains('dsd')) return 'dsf';
+  if (mime.contains('aiff')) return 'aiff';
+  // 无损及以上档位在酷狗 CDN 上绝大多数是 FLAC；无法识别时按 FLAC 落盘，
+  // 第三方播放器仍会按真实容器探测，不会因为后缀错误而破坏文件内容。
+  return 'flac';
+}
+
+Future<File> _uniqueTargetFile(Directory dir, String fileName) async {
+  final sep = Platform.pathSeparator;
+  var candidate = File('${dir.path}$sep$fileName');
+  if (!await candidate.exists()) return candidate;
+  final dot = fileName.lastIndexOf('.');
+  final stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+  final ext = dot > 0 ? fileName.substring(dot) : '';
+  for (var i = 2; i < 10000; i++) {
+    candidate = File('${dir.path}$sep$stem ($i)$ext');
+    if (!await candidate.exists()) return candidate;
+  }
+  throw const FileSystemException('无法生成唯一文件名');
+}
+
+/// 仅面向已有有效 VIP 权益账号的高品质音频落盘服务。
+///
+/// 安全边界：
+/// - 没有登录态或没有 `vip_token` 时直接拒绝，不发起任何取流请求；
+/// - 只接受服务端回写为无损（FLAC）/Hi-Res/蝰蛇母带且非试听的完整音频；
+/// - 下载走独立的干净 Dio 实例，不把本地 API 的 Authorization/酷狗 Cookie
+///   带给 CDN；
+/// - 先写应用临时目录，成功后再交给 Android MediaStore（公共音乐库）或
+///   Windows 下载目录，失败/取消时清理临时文件。
+class VipAudioSaveService extends ChangeNotifier {
+  VipAudioSaveService._();
+
+  static final VipAudioSaveService instance = VipAudioSaveService._();
+
+  static const MethodChannel _channel = MethodChannel(
+    'com.md3music.md3music/vip_audio_saver',
+  );
+
+  VipAudioSaveStage _stage = VipAudioSaveStage.idle;
+  String? _songId;
+  String? _title;
+  String? _qualityLabel;
+  String? _savedPath;
+  String? _fileName;
+  String? _error;
+  int _receivedBytes = 0;
+  int _totalBytes = 0;
+  int _operation = 0;
+  CancelToken? _cancelToken;
+
+  VipAudioSaveStage get stage => _stage;
+  String? get songId => _songId;
+  String? get title => _title;
+  String? get qualityLabel => _qualityLabel;
+  String? get savedPath => _savedPath;
+  String? get fileName => _fileName;
+  String? get error => _error;
+  int get receivedBytes => _receivedBytes;
+  int get totalBytes => _totalBytes;
+  bool get isBusy =>
+      _stage == VipAudioSaveStage.resolving ||
+      _stage == VipAudioSaveStage.downloading ||
+      _stage == VipAudioSaveStage.publishing;
+
+  double? get progress {
+    if (_totalBytes <= 0) return null;
+    return (_receivedBytes / _totalBytes).clamp(0.0, 1.0);
+  }
+
+  /// 取消正在进行的解析或下载；发布阶段是本地原子落盘，不提供中途取消。
+  void cancel() {
+    if (_stage == VipAudioSaveStage.resolving) {
+      // 解析请求本身没有暴露取消令牌，递增操作代次让它的迟到结果被忽略。
+      _operation++;
+      _stage = VipAudioSaveStage.canceled;
+      _error = null;
+      notifyListeners();
+      return;
+    }
+    final token = _cancelToken;
+    if (token != null && !token.isCancelled) {
+      token.cancel('user canceled vip audio save');
+    }
+  }
+
+  void _notify(int operation, VoidCallback update) {
+    if (operation != _operation) return;
+    update();
+    notifyListeners();
+  }
+
+  VipAudioSaveResult _fail(int operation, String message) {
+    _notify(operation, () {
+      _stage = VipAudioSaveStage.failed;
+      _error = message;
+    });
+    return VipAudioSaveResult.failure(message);
+  }
+
+  VipAudioSaveResult _canceled(int operation) {
+    _notify(operation, () {
+      _stage = VipAudioSaveStage.canceled;
+      _error = null;
+    });
+    return VipAudioSaveResult.canceled();
+  }
+
+  /// 保存当前在线歌曲的最高可用无损及以上音频。
+  ///
+  /// 每次只允许一个任务；重复调用返回失败结果而不并发下载。
+  Future<VipAudioSaveResult> saveSong(Song song) async {
+    if (isBusy) {
+      return VipAudioSaveResult.failure('已有高品质音频保存任务进行中');
+    }
+    final operation = ++_operation;
+    _songId = song.id;
+    _title = song.displayName;
+    _qualityLabel = null;
+    _savedPath = null;
+    _fileName = null;
+    _error = null;
+    _receivedBytes = 0;
+    _totalBytes = 0;
+    _cancelToken = null;
+
+    if (kIsWeb || !(Platform.isAndroid || Platform.isWindows)) {
+      return _fail(operation, '当前平台暂不支持保存高品质音频');
+    }
+    if (!song.isOnline || song.isCloud) {
+      return _fail(operation, '仅支持保存酷狗在线曲库中的歌曲（云盘/本地歌曲请直接使用原文件）');
+    }
+
+    final api = KugouApiClient();
+    await api.isLoggedInWhenReady();
+    if (!api.isLoggedIn || !api.hasVipToken) {
+      return _fail(operation, '需要登录并具备有效 VIP 权益才能保存高品质音频');
+    }
+
+    _notify(operation, () {
+      _stage = VipAudioSaveStage.resolving;
+    });
+    KugouPlayUrl? playUrl;
+    try {
+      playUrl = await api.getVipHighQualityUrl(
+        song.id,
+        albumId: song.albumId,
+        albumAudioId: song.albumAudioId,
+      );
+    } catch (e) {
+      debugPrint('[VipAudioSave] 解析高品质地址失败: $e');
+      return _fail(operation, '解析高品质音频地址失败，请检查网络后重试');
+    }
+    if (operation != _operation) {
+      return VipAudioSaveResult.canceled();
+    }
+    if (playUrl == null) {
+      return _fail(
+        operation,
+        '当前账号未取得无损及以上音质的完整音频（需要有效 VIP 权益，且该歌曲支持该音质）',
+      );
+    }
+    final qualityLabel = KugouQuality.labelOf(playUrl.quality);
+    final cancelToken = CancelToken();
+    _cancelToken = cancelToken;
+    _notify(operation, () {
+      _stage = VipAudioSaveStage.downloading;
+      _qualityLabel = qualityLabel;
+    });
+
+    File? tempFile;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final sep = Platform.pathSeparator;
+      final stagingDir = Directory('${tempDir.path}${sep}vip_audio_staging');
+      if (!await stagingDir.exists()) {
+        await stagingDir.create(recursive: true);
+      }
+      final partFile = File(
+        '${stagingDir.path}$sep${DateTime.now().microsecondsSinceEpoch}.part',
+      );
+      tempFile = partFile;
+
+      // 独立 Dio：不注册 KugouApiClient 的拦截器，避免把 token 发给 CDN。
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 20),
+          sendTimeout: const Duration(seconds: 20),
+          receiveTimeout: const Duration(minutes: 30),
+          followRedirects: true,
+          maxRedirects: 5,
+          validateStatus: (status) =>
+              status != null && status >= 200 && status < 300,
+        ),
+      );
+      final response = await dio.download(
+        playUrl.url,
+        partFile.path,
+        cancelToken: cancelToken,
+        deleteOnError: true,
+        onReceiveProgress: (received, total) {
+          if (operation != _operation) return;
+          _receivedBytes = received;
+          _totalBytes = total;
+          notifyListeners();
+        },
+        options: Options(headers: const {'Accept': '*/*'}),
+      );
+      dio.close(force: true);
+      if (operation != _operation) return VipAudioSaveResult.canceled();
+
+      final contentType =
+          (response.headers.value('content-type') ?? '').toLowerCase();
+      if (contentType.startsWith('text/') ||
+          contentType.contains('html') ||
+          contentType.contains('json')) {
+        throw const _VipAudioSaveFailure('音频地址返回了非音频内容，已取消保存');
+      }
+      if (!await partFile.exists()) {
+        throw const _VipAudioSaveFailure('下载完成但临时文件不存在');
+      }
+      final downloadedBytes = await partFile.length();
+      if (downloadedBytes <= 0) {
+        throw const _VipAudioSaveFailure('下载的音频文件为空');
+      }
+      final expectedBytes = int.tryParse(
+        response.headers.value('content-length') ?? '',
+      );
+      if (expectedBytes != null &&
+          expectedBytes > 0 &&
+          downloadedBytes != expectedBytes) {
+        throw const _VipAudioSaveFailure('音频文件不完整，请重试');
+      }
+
+      final raf = await partFile.open();
+      final List<int> header;
+      try {
+        header = await raf.read(32);
+      } finally {
+        await raf.close();
+      }
+      final extension = detectVipAudioExtension(
+        header,
+        url: response.realUri.toString(),
+        contentType: contentType,
+      );
+      final fileName = buildVipAudioFileName(
+        title: song.displayName,
+        artist: song.artist,
+        qualityLabel: qualityLabel,
+        extension: extension,
+      );
+      final mimeType = mimeTypeForAudioExtension(extension);
+
+      _notify(operation, () {
+        _stage = VipAudioSaveStage.publishing;
+      });
+      String savedPath;
+      if (Platform.isAndroid) {
+        final saved = await _channel.invokeMethod<String>('saveAudio', {
+          'path': partFile.path,
+          'fileName': fileName,
+          'title': song.displayName,
+          'artist': song.artist,
+          'album': song.album,
+          'mimeType': mimeType,
+        });
+        if (saved == null || saved.isEmpty) {
+          throw const _VipAudioSaveFailure('系统媒体库未返回保存位置');
+        }
+        savedPath = saved;
+      } else {
+        final downloads = await getDownloadsDirectory();
+        final baseDir = downloads ?? await getApplicationDocumentsDirectory();
+        final sep = Platform.pathSeparator;
+        final dir = Directory('${baseDir.path}${sep}MD3Music');
+        if (!await dir.exists()) await dir.create(recursive: true);
+        final target = await _uniqueTargetFile(dir, fileName);
+        await partFile.copy(target.path);
+        savedPath = target.path;
+      }
+      if (operation != _operation) return VipAudioSaveResult.canceled();
+      _notify(operation, () {
+        _stage = VipAudioSaveStage.completed;
+        _savedPath = savedPath;
+        _fileName = fileName;
+        _receivedBytes = downloadedBytes;
+        _totalBytes = downloadedBytes;
+      });
+      return VipAudioSaveResult.success(
+        path: savedPath,
+        fileName: fileName,
+        qualityLabel: qualityLabel,
+      );
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) {
+        return _canceled(operation);
+      }
+      debugPrint('[VipAudioSave] 下载失败: ${e.type} ${e.message ?? ''}');
+      return _fail(operation, '下载失败，请检查网络后重试');
+    } on _VipAudioSaveFailure catch (e) {
+      return _fail(operation, e.message);
+    } on PlatformException catch (e) {
+      debugPrint('[VipAudioSave] 原生落盘失败: ${e.code} ${e.message ?? ''}');
+      return _fail(operation, e.message ?? '写入系统音乐库失败');
+    } on FileSystemException catch (e) {
+      debugPrint('[VipAudioSave] 文件写入失败: $e');
+      return _fail(operation, '写入文件失败：${e.message}');
+    } catch (e) {
+      debugPrint('[VipAudioSave] 保存失败: $e');
+      return _fail(operation, '保存失败，请稍后重试');
+    } finally {
+      if (operation == _operation) _cancelToken = null;
+      final file = tempFile;
+      if (file != null) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+    }
+  }
+}
