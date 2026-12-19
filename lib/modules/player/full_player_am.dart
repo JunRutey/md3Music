@@ -41,7 +41,7 @@ import '../../core/widgets/windows_caption_buttons.dart';
 import '../../core/utils/local_lyric_loader.dart';
 import '../../core/utils/lyric_identity.dart';
 import '../../core/utils/app_haptics.dart';
-import '../../main.dart';
+import '../../legacy_main.dart';
 import '../../core/utils/app_toast.dart';
 import '../../widgets/add_to_playlist_dialog.dart';
 import '../../widgets/glass/glass_controls.dart';

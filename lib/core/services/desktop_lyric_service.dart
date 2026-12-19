@@ -10,7 +10,7 @@ import '../../data/repositories/settings_repository.dart';
 import '../../data/repositories/song_match_repository.dart';
 import '../../data/models/song.dart';
 import '../../providers/song_match_provider.dart';
-import '../../main.dart';
+import '../../legacy_main.dart';
 import '../../providers/favorites_provider.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';

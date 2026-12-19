@@ -8,7 +8,7 @@ import '../../core/theme/app_dimens.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion_constants.dart';
 import '../../core/utils/app_haptics.dart';
-import '../../main.dart' show requestPermissions;
+import '../../legacy_main.dart' show requestPermissions;
 import '../../providers/theme_provider.dart';
 import 'onboarding_content.dart';
 import '../player/car_mode_panel.dart';

@@ -9,7 +9,7 @@ import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/ime_collapse.dart';
-import '../../main.dart' show appNavigatorKey;
+import '../../legacy_main.dart' show appNavigatorKey;
 import '../../modules/coverflow/coverflow_page.dart'
     show kCoverFlowImmersiveActive;
 import '../../providers/car_mode_provider.dart';

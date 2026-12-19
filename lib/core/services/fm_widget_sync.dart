@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../main.dart' show appNavigatorKey;
+import '../../legacy_main.dart' show appNavigatorKey;
 import '../../modules/login/login_page.dart';
 import '../../modules/personal_fm/personal_fm_core.dart';
 import '../../modules/player/full_player_route.dart';

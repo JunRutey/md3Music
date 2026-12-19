@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../main.dart';
+import '../legacy_main.dart';
 import '../modules/player/dlna_remote_page.dart';
 import '../providers/dlna_provider.dart';
 

@@ -49,7 +49,7 @@ import '../../widgets/add_to_playlist_dialog.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
-import '../../main.dart';
+import '../../legacy_main.dart';
 import '../../data/models/album.dart';
 import '../../data/models/song.dart';
 import '../../data/repositories/settings_repository.dart';

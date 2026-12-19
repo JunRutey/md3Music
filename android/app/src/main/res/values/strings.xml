@@ -26,5 +26,5 @@
     <string name="shortcut_favorites">我的收藏</string>
     <string name="shortcut_recognition">听歌识曲</string>
     <string name="shortcut_search">搜索</string>
-    <string name="app_name">MD3Music</string>
+    <string name="app_name">音频保存器</string>
 </resources>

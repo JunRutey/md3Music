@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/core/services/lock_screen_action_service.dart';
 import 'package:md3music/core/services/media_notification_service.dart';
-import 'package:md3music/main.dart' show appNavigatorKey;
+import 'package:md3music/legacy_main.dart' show appNavigatorKey;
 import 'package:md3music/modules/player/full_player_route.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
 import 'package:provider/provider.dart';

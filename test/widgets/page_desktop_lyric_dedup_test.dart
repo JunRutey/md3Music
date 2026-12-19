@@ -20,7 +20,7 @@ import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/services/kugou_api/kugou_endpoints.dart';
-import 'package:md3music/main.dart' show appNavigatorKey;
+import 'package:md3music/legacy_main.dart' show appNavigatorKey;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

@@ -28,7 +28,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/core/widgets/desktop_input_layer.dart';
 import 'package:md3music/data/models/song.dart';
-import 'package:md3music/main.dart' show appNavigatorKey;
+import 'package:md3music/legacy_main.dart' show appNavigatorKey;
 import 'package:md3music/modules/player/full_player_route.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
 import 'package:md3music/providers/player_provider.dart';

@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
-import '../../main.dart' show appNavigatorKey;
+import '../../legacy_main.dart' show appNavigatorKey;
 import '../../modules/player/full_player_route.dart' show openFullPlayer;
 import '../../providers/player_provider.dart';
 import '../platform_capabilities.dart';

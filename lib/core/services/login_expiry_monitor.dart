@@ -4,7 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/models/kugou_account.dart';
-import '../../main.dart' show appNavigatorKey;
+import '../../legacy_main.dart' show appNavigatorKey;
 import '../../providers/kugou_provider.dart';
 import '../../modules/user/kugou_account_expired_dialog.dart';
 

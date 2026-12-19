@@ -6,17 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       build_name:
-        description: 'versionName / 产物版本标签（例如 6.5.0-vip-save）'
+        description: 'versionName / 产物版本标签（例如 6.6.0-saver）'
         required: true
         type: string
-        default: '6.5.0-vip-save'
+        default: '6.6.0-saver'
       build_number:
         description: '基础构建号（整数；split-per-abi 的 arm64 包会在此基础上加 2000）'
         required: true
         type: string
-        default: '58'
+        default: '59'
       build_rust:
-        description: '重新交叉编译 Rust arm64-v8a 库（包含旁路清理改动）'
+        description: '重新交叉编译 Rust arm64-v8a 库（确保最新服务端逻辑进入 APK）'
         required: true
         type: boolean
         default: true
@@ -141,6 +141,7 @@ jobs:
           flutter test --reporter expanded --concurrency=1
           test/services/kugou_quality_chain_test.dart
           test/services/vip_audio_save_service_test.dart
+          test/services/vip_session_refresh_test.dart
           test/services/kugou_api/playback_url_deadline_test.dart
           test/modules/player/playback_center_sheet_test.dart
 

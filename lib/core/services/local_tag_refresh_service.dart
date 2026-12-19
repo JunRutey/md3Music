@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
-import '../../main.dart' show appNavigatorKey;
+import '../../legacy_main.dart' show appNavigatorKey;
 import '../../providers/library_provider.dart';
 
 /// 在用外部编辑器（Lyrico 等）改过本地文件后，等 App 回到前台时刷新标签。

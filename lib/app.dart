@@ -68,7 +68,7 @@ import 'data/models/song.dart';
 import 'data/repositories/settings_repository.dart';
 import 'services/kugou_api/kugou_api_client.dart';
 import 'services/kugou_api/listen_together_models.dart';
-import 'main.dart'
+import 'legacy_main.dart'
     show
         appNavigatorKey,
         finishWindowsAppExit,

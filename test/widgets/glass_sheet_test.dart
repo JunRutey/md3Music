@@ -7,7 +7,7 @@ import 'package:md3music/core/glass/glass_style.dart';
 import 'package:md3music/core/layout/bottom_chrome_scope.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/data/models/song.dart';
-import 'package:md3music/main.dart' show appNavigatorKey;
+import 'package:md3music/legacy_main.dart' show appNavigatorKey;
 import 'package:md3music/providers/car_mode_provider.dart';
 import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/widgets/glass/glass_sheet.dart';

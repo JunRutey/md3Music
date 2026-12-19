@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:md3music/core/services/login_expiry_monitor.dart';
 import 'package:md3music/data/models/kugou_account.dart';
-import 'package:md3music/main.dart' show appNavigatorKey;
+import 'package:md3music/legacy_main.dart' show appNavigatorKey;
 import 'package:md3music/providers/kugou_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';

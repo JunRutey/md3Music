@@ -337,15 +337,31 @@ class VipAudioSaveService extends ChangeNotifier {
       return _fail(operation, '仅支持保存酷狗在线曲库中的歌曲（云盘/本地歌曲请直接使用原文件）');
     }
 
-    final api = KugouApiClient();
-    await api.isLoggedInWhenReady();
-    if (!api.isLoggedIn || !api.hasVipToken) {
-      return _fail(operation, '需要登录并具备有效 VIP 权益才能保存高品质音频');
-    }
-
     _notify(operation, () {
       _stage = VipAudioSaveStage.resolving;
     });
+    final api = KugouApiClient();
+    await api.isLoggedInWhenReady();
+    if (!api.isLoggedIn) {
+      return _fail(operation, '尚未登录酷狗账号，请先登录后再保存');
+    }
+    // 扫码/手机/第三方登录响应可能只返回基础 token，vip_token 需要再走
+    // /login/token 刷新获取。缺少 vip_token 时先补齐，而不是直接判定未登录。
+    if (!api.hasVipToken) {
+      await api.refreshSession();
+      if (operation != _operation) {
+        return VipAudioSaveResult.canceled();
+      }
+    }
+    if (!api.isLoggedIn) {
+      return _fail(operation, '登录状态已失效，请重新登录后再保存');
+    }
+    if (!api.hasVipToken) {
+      return _fail(
+        operation,
+        '已登录酷狗，但账号未返回 VIP 凭证。请确认该账号仍是有效酷狗 VIP，或退出后重新登录再试',
+      );
+    }
     KugouPlayUrl? playUrl;
     try {
       playUrl = await api.getVipHighQualityUrl(
@@ -356,6 +372,24 @@ class VipAudioSaveService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[VipAudioSave] 解析高品质地址失败: $e');
       return _fail(operation, '解析高品质音频地址失败，请检查网络后重试');
+    }
+    // 本地缓存的 vip_token 可能已过期：解析不到时刷新一次会话再重试。
+    if (playUrl == null && operation == _operation) {
+      await api.refreshSession();
+      if (operation != _operation) {
+        return VipAudioSaveResult.canceled();
+      }
+      if (api.isLoggedIn && api.hasVipToken) {
+        try {
+          playUrl = await api.getVipHighQualityUrl(
+            song.id,
+            albumId: song.albumId,
+            albumAudioId: song.albumAudioId,
+          );
+        } catch (e) {
+          debugPrint('[VipAudioSave] 刷新会话后解析高品质地址失败: $e');
+        }
+      }
     }
     if (operation != _operation) {
       return VipAudioSaveResult.canceled();

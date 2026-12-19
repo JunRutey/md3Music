@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import '../../main.dart';
+import '../../legacy_main.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import 'recognition_utils.dart';
 

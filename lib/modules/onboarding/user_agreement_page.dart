@@ -1,7 +1,7 @@
 import '../../core/build_flags.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/layout/page_layout.dart';
-import '../../main.dart' show requestPermissions;
+import '../../legacy_main.dart' show requestPermissions;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';

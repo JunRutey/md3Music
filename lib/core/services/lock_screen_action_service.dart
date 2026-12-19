@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../main.dart' show appNavigatorKey;
+import '../../legacy_main.dart' show appNavigatorKey;
 import '../../widgets/glass/glass_sheet.dart';
 import '../../modules/player/dlna_cast_sheet.dart';
 import '../../modules/player/full_player_route.dart';

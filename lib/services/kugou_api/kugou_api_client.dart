@@ -647,6 +647,21 @@ class KugouApiClient {
       // 敏感凭证（token/vip_token）写入加密存储（Keystore），
       // userid/账号列表等非机密数据仍用 prefs（用于定位与展示）
       const secure = FlutterSecureStorage();
+      // 部分登录/刷新响应只带 token/userid，不带 vip_token。若该账号之前
+      // 已存过 vip_token，不能因为这次响应缺字段就把有效凭证删掉。
+      var effectiveVipToken = (vipToken != null && vipToken.isNotEmpty)
+          ? vipToken
+          : null;
+      if (effectiveVipToken == null) {
+        if (_userid == userid && _vipToken != null && _vipToken!.isNotEmpty) {
+          effectiveVipToken = _vipToken;
+        } else {
+          final previous = await secure.read(key: 'kugou_vip_token_$userid');
+          if (previous != null && previous.isNotEmpty) {
+            effectiveVipToken = previous;
+          }
+        }
+      }
 
       // 仅清除旧版本全局键（一次性迁移清理，不碰其他账号的按用户键）
       await prefs.remove('kugou_token');
@@ -660,8 +675,8 @@ class KugouApiClient {
 
       // token / vip_token → 加密存储；vipToken 为空时清除旧值
       await secure.write(key: 'kugou_token_$userid', value: token);
-      if (vipToken != null && vipToken.isNotEmpty) {
-        await secure.write(key: 'kugou_vip_token_$userid', value: vipToken);
+      if (effectiveVipToken != null) {
+        await secure.write(key: 'kugou_vip_token_$userid', value: effectiveVipToken);
       } else {
         await secure.delete(key: 'kugou_vip_token_$userid');
       }
@@ -689,7 +704,7 @@ class KugouApiClient {
       // 持久化成功才公布登录状态，避免本次成功、重启却丢失凭证。
       _token = token;
       _userid = userid;
-      _vipToken = vipToken;
+      _vipToken = effectiveVipToken;
     } catch (e) {
       debugPrint('❌ [Auth] 保存登录状态失败: $e');
       throw StateError('登录凭证保存失败，请重试');
@@ -4091,7 +4106,13 @@ class KugouApiClient {
     final params = <String, dynamic>{};
     if (token != null) params['token'] = token;
     if (userid != null) params['userid'] = userid;
-    return await _get(KugouEndpoints.loginToken, queryParameters: params);
+    // 登录刷新是凭证修复链路：业务失败可能以非 200 + JSON 包装返回，
+    // 必须读取响应体，且不能拿缓存里的旧的刷新结果。
+    return await _getAllowNonOk(
+      KugouEndpoints.loginToken,
+      queryParameters: params,
+      noCache: true,
+    );
   }
 
   // 发送手机验证码
@@ -4150,28 +4171,64 @@ class KugouApiClient {
     );
   }
 
-  Future<bool> _tryRefreshToken() async {
-    if (_token == null || _userid == null) return false;
+  Future<bool> _tryRefreshToken() => refreshSession();
+
+  /// 调用 `/login/token` 刷新当前账号凭证，并把返回的新 token / vip_token
+  /// 持久化。
+  ///
+  /// 登录接口可能只返回基础 token，而 VIP 高品质取流、落盘都需要
+  /// `vip_token`；登录成功后及保存前若发现缺失，应调用本方法补齐。
+  /// 刷新响应偶尔只带 vip_token 或只带 token，缺的字段保留本地旧值。
+  Future<bool> refreshSession() async {
+    await _ensureInitialized();
+    final currentToken = _token;
+    final currentUserid = _userid;
+    if (currentToken == null || currentUserid == null) return false;
     try {
-      final result = await refreshLogin(token: _token, userid: _userid);
-      if (result == null) {
+      final result = await refreshLogin(
+        token: currentToken,
+        userid: currentUserid,
+      );
+      if (result == null) return false;
+      final rawStatus = result['status'];
+      final statusOk = rawStatus == 1 || rawStatus == '1' || rawStatus == 1.0;
+      if (!statusOk) return false;
+      final rawData = result['data'];
+      final data = rawData is Map
+          ? Map<String, dynamic>.from(rawData)
+          : result;
+      String? pick(dynamic v) {
+        if (v == null) return null;
+        final s = v.toString();
+        return s.isEmpty ? null : s;
+      }
+      final newToken = pick(data['token']) ?? pick(result['token']);
+      final newUserid = pick(data['userid']) ?? pick(result['userid']);
+      final newVipToken =
+          pick(data['vip_token']) ?? pick(result['vip_token']);
+      if (newToken == null && newUserid == null && newVipToken == null) {
         return false;
       }
-      final status = result['status'];
-      final data = result['data'] as Map<String, dynamic>?;
-      if (status == 1 && data != null) {
-        final newToken = data['token']?.toString();
-        final newUserid = data['userid']?.toString();
-        final newVipToken = data['vip_token']?.toString();
-        if (newToken != null && newUserid != null) {
-          await setLoginCookies(newToken, newUserid, vipToken: newVipToken);
-          return true;
-        }
-      }
-      return false;
+      await setLoginCookies(
+        newToken ?? currentToken,
+        newUserid ?? currentUserid,
+        vipToken: newVipToken ?? _vipToken,
+      );
+      return isLoggedIn;
     } catch (e) {
+      debugPrint('[Auth] 刷新登录凭证失败: $e');
       return false;
     }
+  }
+
+  /// 确保已登录账号有可用的 VIP 凭证：已有则直接返回；缺失或
+  /// [forceRefresh] 时先刷新登录态。
+  Future<bool> ensureVipSession({bool forceRefresh = false}) async {
+    await _ensureInitialized();
+    if (!isLoggedIn) return false;
+    if (hasVipToken && !forceRefresh) return true;
+    await refreshSession();
+    return isLoggedIn && hasVipToken;
   }
 
   Future<Map<String, dynamic>?> sendCaptcha(String mobile) async {

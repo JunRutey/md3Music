@@ -1977,12 +1977,14 @@ class KugouQrCheck {
   });
 
   factory KugouQrCheck.fromJson(Map<String, dynamic> json) {
-    final data = json['data'] as Map<String, dynamic>? ?? json;
+    final rawData = json['data'];
+    final data = rawData is Map<String, dynamic> ? rawData : json;
     return KugouQrCheck(
-      status: _parseInt(data['status']),
-      token: _strNull(data['token']),
-      userid: _strNull(data['userid']),
-      vipToken: _strNull(data['vip_token']),
+      status: _parseInt(data['status'] ?? json['status']),
+      // Rust 侧可能在根级回填 token/userid/vip_token，data 内缺失时读根级。
+      token: _strNull(data['token']) ?? _strNull(json['token']),
+      userid: _strNull(data['userid']) ?? _strNull(json['userid']),
+      vipToken: _strNull(data['vip_token']) ?? _strNull(json['vip_token']),
       data: data,
     );
   }
