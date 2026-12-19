@@ -33,19 +33,11 @@ class SaverAuthController extends ChangeNotifier {
   Future<void> initialize() async {
     await _api.isLoggedInWhenReady();
     unawaited(_api.registerDevice());
-    debugPrint(
-      '[VIP-DIAG] initialize loggedIn=${_api.isLoggedIn} hasVip=${_api.hasVipToken} '
-      'userid=${_api.userid}',
-    );
     if (_api.isLoggedIn && !_api.hasVipToken) {
       _refreshing = true;
       _notify();
       await _api.refreshSession();
       _refreshing = false;
-      debugPrint('[VIP-DIAG] initialize after refresh hasVip=${_api.hasVipToken}');
-      if (!_api.hasVipToken) {
-        await _api.logAuthDiagnostics();
-      }
     }
     _initializing = false;
     _notify();
@@ -56,25 +48,24 @@ class SaverAuthController extends ChangeNotifier {
     required String token,
     required String userid,
     String? vipToken,
+    String? t1,
   }) async {
     _refreshing = true;
     _lastError = null;
     _notify();
     try {
-      final initialToken = token;
-      debugPrint(
-        '[VIP-DIAG] adoptLogin tokenLen=${initialToken.length} '
-        'tokenHex32=${RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(initialToken)} '
-        'userid=$userid vipLen=${vipToken?.length ?? 0}',
+      await _api.setLoginCookies(
+        token,
+        userid,
+        vipToken: vipToken,
+        t1: t1,
       );
-      await _api.setLoginCookies(token, userid, vipToken: vipToken);
       if (!_api.hasVipToken) {
         await _api.refreshSession();
       }
-      debugPrint(
-        '[VIP-DIAG] adoptLogin done hasVip=${_api.hasVipToken} '
-        'tokenLen=${_api.token?.length ?? 0}',
-      );
+      if (!_api.hasVipToken) {
+        _lastError = '登录成功，但未取得 VIP 凭证；请退出后改用手机验证码登录';
+      }
       return _api.isLoggedIn;
     } catch (e) {
       debugPrint('[SaverAuth] 保存登录凭证失败: $e');
@@ -95,12 +86,6 @@ class SaverAuthController extends ChangeNotifier {
     _notify();
     await _api.refreshSession();
     _refreshing = false;
-    debugPrint(
-      '[VIP-DIAG] manual refresh done loggedIn=${_api.isLoggedIn} hasVip=${_api.hasVipToken}',
-    );
-    if (!_api.hasVipToken) {
-      await _api.logAuthDiagnostics();
-    }
     _notify();
     return _api.hasVipToken;
   }

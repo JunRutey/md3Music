@@ -161,7 +161,9 @@ class _SaverHomePageState extends State<SaverHomePage> {
     );
     if (!mounted) return false;
     if (ok == true) {
-      final message = _auth.hasVipToken ? '登录成功，VIP 高品质音频已就绪' : '登录成功，但账号暂未返回 VIP 凭证';
+      final message = _auth.hasVipToken
+          ? '登录成功，VIP 高品质音频已就绪'
+          : '登录成功，但未取得 VIP 凭证；请退出登录后改用手机验证码登录';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
       return true;
     }
@@ -229,7 +231,7 @@ class _SaverHomePageState extends State<SaverHomePage> {
                                 Text(loggedIn ? '已登录${_auth.userid == null ? '' : ' · ID ${_auth.userid}'}' : '未登录', style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
                                 const SizedBox(height: 4),
                                 Text(
-                                  _auth.refreshing ? '正在同步 VIP 凭证…' : vipReady ? 'VIP 凭证已就绪，可保存无损及以上音频' : '未取得 VIP 凭证；有效 VIP 账号请刷新或重新登录',
+                                  _auth.refreshing ? '正在同步 VIP 凭证…' : vipReady ? 'VIP 凭证已就绪，可保存无损及以上音频' : '未取得 VIP 凭证；请刷新重试，或退出后改用手机验证码登录',
                                   style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                                 ),
                               ],

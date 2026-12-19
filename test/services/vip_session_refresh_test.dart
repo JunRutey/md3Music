@@ -118,7 +118,126 @@ void main() {
     expect(ready, isTrue);
     expect(client.token, 'renewed-token');
     expect(client.vipToken, 'header-vip-token');
+    expect(client.t1, 'renewed-t1');
     expect(client.hasVipToken, isTrue);
+  });
+
+  test('续期请求携带登录下发的 t1，并从响应 data 更新滚动 t1', () async {
+    final requests = <RequestOptions>[];
+    client.dio.httpClientAdapter = _JsonAdapter((options) {
+      requests.add(options);
+      return {
+        'status': 1,
+        'data': {
+          'token': 'next-token',
+          'userid': 'user-a',
+          'vip_token': 'next-vip',
+          't1': 'next-t1',
+        },
+      };
+    });
+    await client.setLoginCookies(
+      'base-token',
+      'user-a',
+      t1: 'login-t1',
+    );
+    expect(client.hasVipToken, isFalse);
+
+    expect(await client.ensureVipSession(), isTrue);
+    expect(requests, hasLength(1));
+    final auth = requests.single.headers['Authorization'] as String;
+    expect(auth, contains('token=base-token'));
+    expect(auth, contains('userid=user-a'));
+    expect(auth, contains('t1=login-t1'));
+    expect(client.t1, 'next-t1');
+
+    // 再次续期必须带上滚动后的新 t1，而不是最初的 login-t1。
+    expect(await client.refreshSession(), isTrue);
+    final secondAuth = requests.last.headers['Authorization'] as String;
+    expect(secondAuth, contains('t1=next-t1'));
+  });
+
+  test('同一账号再次登录缺少 t1 时保留旧值，切换账号不继承', () async {
+    await client.setLoginCookies('token-a', 'user-a', t1: 't1-a');
+    await client.setLoginCookies('token-a2', 'user-a');
+    expect(client.t1, 't1-a');
+
+    await client.setLoginCookies('token-b', 'user-b');
+    expect(client.t1, isNull);
+    expect(await client.switchToUser('user-a'), isTrue);
+    expect(client.t1, 't1-a');
+  });
+
+  test('续期响应里的 undefined/null 占位 cookie 不覆盖已有凭证', () async {
+    client.dio.httpClientAdapter = _JsonAdapter(
+      (options) => {
+        'status': 1,
+        'data': {'vip_token': 'real-vip', 't1': 'real-t1'},
+      },
+      setCookies: const [
+        'token=undefined; PATH=/',
+        'userid=null; PATH=/',
+        'vip_token=undefined; PATH=/',
+      ],
+    );
+    await client.setLoginCookies('keep-token', 'user-a', t1: 'old-t1');
+
+    expect(await client.refreshSession(), isTrue);
+    expect(client.token, 'keep-token');
+    expect(client.userid, 'user-a');
+    expect(client.vipToken, 'real-vip');
+    expect(client.t1, 'real-t1');
+  });
+
+  test('扫码状态响应把 t1 放在 data 或 Set-Cookie 时都能解析', () async {
+    client.dio.httpClientAdapter = _JsonAdapter(
+      (options) => {
+        'status': 1,
+        'data': {
+          'status': 4,
+          'token': 'qr-token',
+          'userid': 1744569597,
+        },
+      },
+      setCookies: const ['t1=qr-cookie-t1; PATH=/'],
+    );
+    final result = await client.checkLoginQr('qr-key');
+    expect(result, isNotNull);
+    expect(result!.status, 4);
+    expect(result.t1, 'qr-cookie-t1');
+
+    client.dio.httpClientAdapter = _JsonAdapter(
+      (options) => {
+        'status': 1,
+        'data': {
+          'status': 4,
+          'token': 'qr-token',
+          'userid': 1744569597,
+          't1': 'qr-body-t1',
+        },
+      },
+    );
+    final fromBody = await client.checkLoginQr('qr-key');
+    expect(fromBody!.t1, 'qr-body-t1');
+  });
+
+  test('手机验证码登录响应只在 Set-Cookie 下发 t1 时补进 data.t1', () async {
+    client.dio.httpClientAdapter = _JsonAdapter(
+      (options) => {
+        'status': 1,
+        'data': {
+          'token': 'sms-token',
+          'userid': 'user-a',
+          'vip_token': 'sms-vip',
+        },
+      },
+      setCookies: const ['t1=sms-cookie-t1; PATH=/'],
+    );
+    final res = await client.loginByCellphone('13800000000', '123456');
+    expect(res, isNotNull);
+    final data = res!['data'] as Map;
+    expect(data['t1'], 'sms-cookie-t1');
+    expect(data['vip_token'], 'sms-vip');
   });
 
   test('刷新接口返回非 200 + JSON 时仍读取响应体中的 VIP 凭证', () async {
@@ -141,11 +260,13 @@ void main() {
       'token': 'qr-token',
       'userid': 10086,
       'vip_token': 'qr-vip',
+      't1': 'qr-t1',
     });
     expect(parsed.status, 4);
     expect(parsed.token, 'qr-token');
     expect(parsed.userid, '10086');
     expect(parsed.vipToken, 'qr-vip');
+    expect(parsed.t1, 'qr-t1');
   });
 }
 

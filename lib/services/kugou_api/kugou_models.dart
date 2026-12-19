@@ -1966,6 +1966,7 @@ class KugouQrCheck {
   final String? token;
   final String? userid;
   final String? vipToken;
+  final String? t1;
   final Map<String, dynamic>? data;
 
   const KugouQrCheck({
@@ -1973,6 +1974,7 @@ class KugouQrCheck {
     this.token,
     this.userid,
     this.vipToken,
+    this.t1,
     this.data,
   });
 
@@ -1985,6 +1987,7 @@ class KugouQrCheck {
       token: _strNull(data['token']) ?? _strNull(json['token']),
       userid: _strNull(data['userid']) ?? _strNull(json['userid']),
       vipToken: _strNull(data['vip_token']) ?? _strNull(json['vip_token']),
+      t1: _strNull(data['t1']) ?? _strNull(json['t1']),
       data: data,
     );
   }

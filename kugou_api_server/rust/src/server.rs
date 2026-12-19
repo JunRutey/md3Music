@@ -578,7 +578,7 @@ fn handle_request(mut request: Request, _data_dir: &str) -> Result<(), String> {
     ensure_cookie(
         &mut cookies,
         "KUGOU_API_PLATFORM",
-        "undefined",
+        "lite",
         cookie_suffix,
         &mut set_cookies,
     );

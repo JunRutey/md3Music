@@ -188,16 +188,14 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       final token = _credentialText(data['token']) ?? _credentialText(res['token']);
       final userid = _credentialText(data['userid']) ?? _credentialText(res['userid']);
       final vipToken = _credentialText(data['vip_token']) ?? _credentialText(res['vip_token']);
-      debugPrint(
-        '[VIP-DIAG] phone login status=$rawStatus tokenLen=${token?.length} '
-        'userid=$userid vipLen=${vipToken?.length} dataKeys=${data.keys.toList()}',
-      );
+      final t1 = _credentialText(data['t1']) ?? _credentialText(res['t1']);
       if (statusOk && token != null && userid != null) {
         setState(() => _status = '登录成功，正在获取 VIP 凭证…');
         final ok = await widget.auth.adoptLogin(
           token: token,
           userid: userid,
           vipToken: vipToken,
+          t1: t1,
         );
         if (!mounted) return;
         if (ok) {
@@ -318,14 +316,11 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       }
       timer.cancel();
       setState(() => _qrStatus = '扫码成功，正在获取 VIP 凭证…');
-      debugPrint(
-        '[VIP-DIAG] qr login tokenLen=${token.length} userid=$userid '
-        'vipLen=${result.vipToken?.length ?? 0} dataKeys=${result.data?.keys.toList()}',
-      );
       final ok = await widget.auth.adoptLogin(
         token: token,
         userid: userid,
         vipToken: result.vipToken,
+        t1: result.t1,
       );
       if (!mounted) return;
       if (ok) {

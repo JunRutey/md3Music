@@ -128,6 +128,7 @@ class KugouApiClient {
   String? _token;
   String? _userid;
   String? _vipToken;
+  String? _t1;
   String? _dfid;
   bool _isInitialized = false;
   Completer<void>? _initCompleter;
@@ -233,6 +234,11 @@ class KugouApiClient {
       final authParts = <String>['token=$_token', 'userid=$_userid'];
       if (_vipToken != null && _vipToken!.isNotEmpty) {
         authParts.add('vip_token=$_vipToken');
+      }
+      // t1 是酷狗登录会话的设备指纹链；续期 /login/token 时若携带上一次
+      // 下发的 t1，上游才能把这次续期认作同一设备的合法会话。
+      if (_t1 != null && _t1!.isNotEmpty) {
+        authParts.add('t1=$_t1');
       }
       options.headers['Authorization'] = authParts.join(';');
 
@@ -560,6 +566,7 @@ class KugouApiClient {
         _token = await secure.read(key: 'kugou_token_$currentUserid');
         _userid = prefs.getString(userIdKey);
         _vipToken = await secure.read(key: 'kugou_vip_token_$currentUserid');
+        _t1 = await secure.read(key: 'kugou_t1_$currentUserid');
 
         // 兼容旧版本明文存储：加密存储无值但存在明文 token → 迁移并删除明文
         final legacyToken = prefs.getString('kugou_token_$currentUserid');
@@ -580,6 +587,12 @@ class KugouApiClient {
           );
           await prefs.remove('kugou_vip_token_$currentUserid');
         }
+        final legacyT1 = prefs.getString('kugou_t1_$currentUserid');
+        if (_t1 == null && legacyT1 != null) {
+          _t1 = legacyT1;
+          await secure.write(key: 'kugou_t1_$currentUserid', value: legacyT1);
+          await prefs.remove('kugou_t1_$currentUserid');
+        }
 
         if (_token != null && _userid != null) {
           // 登录状态恢复成功
@@ -588,12 +601,14 @@ class KugouApiClient {
           _token = null;
           _userid = null;
           _vipToken = null;
+          _t1 = null;
         }
       } else {
         // 兼容旧版本：读取全局明文键，并迁移到按 userid 隔离的加密存储
         _token = prefs.getString('kugou_token');
         _userid = prefs.getString('kugou_userid');
         _vipToken = prefs.getString('kugou_vip_token');
+        _t1 = prefs.getString('kugou_t1');
 
         if (_token != null && _userid != null && _userid!.isNotEmpty) {
           final uid = _userid!;
@@ -601,12 +616,16 @@ class KugouApiClient {
           if (_vipToken != null && _vipToken!.isNotEmpty) {
             await secure.write(key: 'kugou_vip_token_$uid', value: _vipToken!);
           }
+          if (_t1 != null && _t1!.isNotEmpty) {
+            await secure.write(key: 'kugou_t1_$uid', value: _t1!);
+          }
           await prefs.setString('kugou_userid_$uid', uid);
           await prefs.setString('kugou_current_userid', uid);
           // 删除全局明文凭证（保留 kugou_dfid，非机密且下方还需读取）
           await prefs.remove('kugou_token');
           await prefs.remove('kugou_userid');
           await prefs.remove('kugou_vip_token');
+          await prefs.remove('kugou_t1');
         }
 
         // 旧版本迁移：全局凭证存在且账号列表为空时，播种一个账号条目，
@@ -642,6 +661,7 @@ class KugouApiClient {
     String token,
     String userid, {
     String? vipToken,
+    String? t1,
   }) async {
     // 多账号：登录新账号时**不再**清除其他账号的凭证，
     // 只把该账号写入按 userid 隔离的键，并维护账号列表与当前账号。
@@ -669,11 +689,24 @@ class KugouApiClient {
           }
         }
       }
+      // 登录续期会滚动更新 t1：本次响应没带就保留该账号原有的 t1。
+      var effectiveT1 = (t1 != null && t1.isNotEmpty) ? t1 : null;
+      if (effectiveT1 == null) {
+        if (_userid == userid && _t1 != null && _t1!.isNotEmpty) {
+          effectiveT1 = _t1;
+        } else {
+          final previous = await secure.read(key: 'kugou_t1_$userid');
+          if (previous != null && previous.isNotEmpty) {
+            effectiveT1 = previous;
+          }
+        }
+      }
 
       // 仅清除旧版本全局键（一次性迁移清理，不碰其他账号的按用户键）
       await prefs.remove('kugou_token');
       await prefs.remove('kugou_userid');
       await prefs.remove('kugou_vip_token');
+      await prefs.remove('kugou_t1');
       await prefs.remove('kugou_dfid');
 
       // 使用带用户ID的键名存储（防止多用户冲突）
@@ -687,9 +720,15 @@ class KugouApiClient {
       } else {
         await secure.delete(key: 'kugou_vip_token_$userid');
       }
+      if (effectiveT1 != null) {
+        await secure.write(key: 'kugou_t1_$userid', value: effectiveT1);
+      } else {
+        await secure.delete(key: 'kugou_t1_$userid');
+      }
       // 清除该账号历史明文 token（旧版本迁移遗留）
       await prefs.remove('kugou_token_$userid');
       await prefs.remove('kugou_vip_token_$userid');
+      await prefs.remove('kugou_t1_$userid');
 
       await prefs.setString(userIdKey, userid);
 
@@ -712,6 +751,7 @@ class KugouApiClient {
       _token = token;
       _userid = userid;
       _vipToken = effectiveVipToken;
+      _t1 = effectiveT1;
     } catch (e) {
       debugPrint('❌ [Auth] 保存登录状态失败: $e');
       throw StateError('登录凭证保存失败，请重试');
@@ -796,9 +836,11 @@ class KugouApiClient {
       // 清除加密存储中的凭证 + prefs 中的 userid 定位键与明文遗留
       await secure.delete(key: 'kugou_token_$userid');
       await secure.delete(key: 'kugou_vip_token_$userid');
+      await secure.delete(key: 'kugou_t1_$userid');
       await prefs.remove('kugou_token_$userid');
       await prefs.remove('kugou_userid_$userid');
       await prefs.remove('kugou_vip_token_$userid');
+      await prefs.remove('kugou_t1_$userid');
 
       _accounts.removeWhere((a) => a.userid == userid);
       await prefs.setString(_kAccountsKey, KugouAccount.encodeList(_accounts));
@@ -807,6 +849,7 @@ class KugouApiClient {
         _token = null;
         _userid = null;
         _vipToken = null;
+        _t1 = null;
         await prefs.remove('kugou_current_userid');
       }
     } catch (e) {
@@ -823,6 +866,7 @@ class KugouApiClient {
     _token = null;
     _userid = null;
     _vipToken = null;
+    _t1 = null;
     _dfid = null;
 
     try {
@@ -833,15 +877,18 @@ class KugouApiClient {
       if (oldUserid != null) {
         await secure.delete(key: 'kugou_token_$oldUserid');
         await secure.delete(key: 'kugou_vip_token_$oldUserid');
+        await secure.delete(key: 'kugou_t1_$oldUserid');
         await prefs.remove('kugou_token_$oldUserid');
         await prefs.remove('kugou_userid_$oldUserid');
         await prefs.remove('kugou_vip_token_$oldUserid');
+        await prefs.remove('kugou_t1_$oldUserid');
       }
 
       // 清除全局键（兼容旧版本，新版本加密存储无这些键）
       await prefs.remove('kugou_token');
       await prefs.remove('kugou_userid');
       await prefs.remove('kugou_vip_token');
+      await prefs.remove('kugou_t1');
       await prefs.remove('kugou_dfid');
       await prefs.remove('kugou_current_userid');
 
@@ -856,6 +903,7 @@ class KugouApiClient {
   String? get token => _token;
   String? get userid => _userid;
   String? get vipToken => _vipToken;
+  String? get t1 => _t1;
   String? get dfid => _dfid;
   bool get isLoggedIn => _token != null && _userid != null;
 
@@ -4040,10 +4088,14 @@ class KugouApiClient {
     if (userid != null) params['userid'] = userid;
     // 使用 _getAllowNonOk：Rust 服务端把多账号响应（error_code=34175）
     // 包装成 HTTP 502，但 body 里带 data.info_list 账号列表，需读取。
-    return await _getAllowNonOk(
+    final setCookies = <String>[];
+    final result = await _getAllowNonOk(
       KugouEndpoints.loginCellphone,
       queryParameters: params,
+      collectSetCookies: setCookies,
     );
+    if (result == null) return null;
+    return _mergeT1FromCookies(result, setCookies);
   }
 
   Future<Map<String, dynamic>?> loginByUsername(
@@ -4091,16 +4143,18 @@ class KugouApiClient {
   }
 
   Future<KugouQrCheck?> checkLoginQr(String key) async {
-    final json = await _get(
+    final setCookies = <String>[];
+    final json = await _getAllowNonOk(
       KugouEndpoints.loginQrCheck,
       queryParameters: {
         'key': key,
         'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
       },
+      collectSetCookies: setCookies,
     );
     if (json == null) return null;
     try {
-      return KugouQrCheck.fromJson(json);
+      return KugouQrCheck.fromJson(_mergeT1FromCookies(json, setCookies));
     } catch (e) {
       return null;
     }
@@ -4200,43 +4254,16 @@ class KugouApiClient {
         userid: currentUserid,
         collectSetCookies: setCookies,
       );
-      if (result == null) {
-        debugPrint('[VIP-DIAG] refresh result=null');
-        return false;
-      }
+      if (result == null) return false;
       final rawStatus = result['status'];
       final statusOk = rawStatus == 1 || rawStatus == '1' || rawStatus == 1.0;
-      final rawDataForDiag = result['data'];
-      String diagLen(dynamic v) {
-        if (v == null) return 'null';
-        final s = v.toString();
-        return s.isEmpty ? 'empty' : 'len=${s.length}';
-      }
-      debugPrint(
-        '[VIP-DIAG] refresh status=$rawStatus error_code=${result['error_code']} '
-        'error_msg=${result['error_msg']} msg=${result['msg']} '
-        'data=${rawDataForDiag is Map ? rawDataForDiag.keys.toList() : rawDataForDiag.runtimeType} '
-        'cookieNames=${setCookies.map((c) => c.split('=').first.trim()).toList()}',
-      );
-      if (rawDataForDiag is Map) {
+      if (!statusOk) {
         debugPrint(
-          '[VIP-DIAG] data token=${diagLen(rawDataForDiag['token'])} '
-          'userid=${rawDataForDiag['userid']} vip_token=${diagLen(rawDataForDiag['vip_token'])} '
-          'vip_type=${rawDataForDiag['vip_type']} secu=${diagLen(rawDataForDiag['secu_params'])} '
-          't1=${diagLen(rawDataForDiag['t1'])}',
+          '[Auth] 刷新登录凭证被拒: status=$rawStatus '
+          'error_code=${result['error_code']}',
         );
+        return false;
       }
-      for (final c in setCookies) {
-        final pair = c.split(';').first.trim();
-        final eq = pair.indexOf('=');
-        if (eq <= 0) continue;
-        final name = pair.substring(0, eq).trim();
-        if (name == 'vip_token' || name == 'vip_type' || name == 'token') {
-          final value = pair.substring(eq + 1).trim();
-          debugPrint('[VIP-DIAG] cookie $name len=${value.length}');
-        }
-      }
-      if (!statusOk) return false;
       // Rust 的 /login/token 会把续期得到的新 token / vip_token 写进
       // Set-Cookie（与上游 Node 模块返回的 res.cookie 一致），新 vip_token
       // 常常只在响应头里而不在 JSON body 中。必须解析 Set-Cookie，否则
@@ -4249,7 +4276,10 @@ class KugouApiClient {
       String? pick(dynamic v) {
         if (v == null) return null;
         final s = v.toString();
-        return s.isEmpty ? null : s;
+        // Rust/Node 的模板字符串在字段缺失时会写出 "undefined"/"null"，
+        // 这类占位值不是凭证，不能覆盖本地已有的有效 token。
+        if (s.isEmpty || s == 'undefined' || s == 'null') return null;
+        return s;
       }
       final newToken = pick(data['token']) ??
           pick(result['token']) ??
@@ -4263,13 +4293,23 @@ class KugouApiClient {
           pick(result['vip_token']) ??
           pick(responseCookies['vip_token']) ??
           pick(responseCookies['viptoken']);
-      if (newToken == null && newUserid == null && newVipToken == null) {
+      // t1 是续期会话的滚动设备指纹：响应可能只在 data 或 Set-Cookie 里
+      // 下发新值，下次续期必须带回，否则上游会把会话判成 20018。
+      final newT1 =
+          pick(data['t1']) ??
+          pick(result['t1']) ??
+          pick(responseCookies['t1']);
+      if (newToken == null &&
+          newUserid == null &&
+          newVipToken == null &&
+          newT1 == null) {
         return false;
       }
       await setLoginCookies(
         newToken ?? currentToken,
         newUserid ?? currentUserid,
         vipToken: newVipToken ?? _vipToken,
+        t1: newT1 ?? _t1,
       );
       return isLoggedIn;
     } catch (e) {
@@ -4288,29 +4328,6 @@ class KugouApiClient {
     return isLoggedIn && hasVipToken;
   }
 
-  /// 仅用于排障：输出不含凭证明文的登录态摘要，并探测当前 token 对
-  /// 普通用户态接口是否仍然有效。
-  Future<void> logAuthDiagnostics() async {
-    final t = _token ?? '';
-    final isHex32 = RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(t);
-    debugPrint(
-      '[VIP-DIAG] auth tokenLen=${t.length} tokenHex32=$isHex32 '
-      'userid=$_userid dfidLoaded=${_dfid != null} vipLen=${_vipToken?.length ?? 0}',
-    );
-    final detail = await _getAllowNonOk(KugouEndpoints.userDetail, noCache: true);
-    final detailData = detail?['data'];
-    debugPrint(
-      '[VIP-DIAG] userDetail status=${detail?['status']} error_code=${detail?['error_code']} '
-      'hasData=${detailData is Map && detailData.isNotEmpty}',
-    );
-    final vip = await _getAllowNonOk(KugouEndpoints.userVipDetail, noCache: true);
-    final vipData = vip?['data'];
-    debugPrint(
-      '[VIP-DIAG] vipDetail status=${vip?['status']} error_code=${vip?['error_code']} '
-      'dataKeys=${vipData is Map ? vipData.keys.toList() : null}',
-    );
-  }
-
   /// 解析 HTTP `Set-Cookie` 头：只取每条 cookie 的 name=value，忽略 Path 等属性。
   static Map<String, String> _parseSetCookieMap(List<String> headers) {
     final result = <String, String>{};
@@ -4322,10 +4339,33 @@ class KugouApiClient {
         if (eq <= 0) continue;
         final name = pair.substring(0, eq).trim();
         final value = pair.substring(eq + 1).trim();
-        if (name.isNotEmpty && value.isNotEmpty) result[name] = value;
+        if (name.isNotEmpty &&
+            value.isNotEmpty &&
+            value != 'undefined' &&
+            value != 'null') {
+          result[name] = value;
+        }
       }
     }
     return result;
+  }
+
+  /// 登录响应若只在 Set-Cookie 里下发 t1，把它补进 `data.t1`，
+  /// 让上层登录页无需关心响应头与 JSON 的差异即可拿到续期所需的 t1。
+  static Map<String, dynamic> _mergeT1FromCookies(
+    Map<String, dynamic> result,
+    List<String> setCookies,
+  ) {
+    if (setCookies.isEmpty) return result;
+    final rawData = result['data'];
+    if (rawData is! Map) return result;
+    final data = Map<String, dynamic>.from(rawData);
+    final current = data['t1'];
+    if (current != null && current.toString().isNotEmpty) return result;
+    final t1 = _parseSetCookieMap(setCookies)['t1'];
+    if (t1 == null || t1.isEmpty) return result;
+    data['t1'] = t1;
+    return {...result, 'data': data};
   }
 
   Future<Map<String, dynamic>?> sendCaptcha(String mobile) async {

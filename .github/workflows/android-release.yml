@@ -1,8 +1,8 @@
 name: Android Release APK
 
 # 正式签名发行构建（仅 Android arm64-v8a / lite）。
-# - Rust 库直接使用仓库内已提交的 android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so，
-#   不在每次发行构建时重新安装 Rust 工具链或交叉编译；Rust 源码变更时先更新该预编译库。
+# - 每次发行构建都会用仓库内 Rust 源码重新交叉编译 arm64-v8a 的 libkugou_server.so，
+#   覆盖 jniLibs 后再打包，避免源码已修复而 APK 仍带旧预编译库。
 # - 发布签名来自私有仓库 JunRutey/android-signing-keys 的 md3music 持久密钥，
 #   通过 md3Music 仓库 Secrets 注入，不落盘到源码仓库。
 on:
@@ -80,6 +80,45 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Set up Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo registry and build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: rust-android-arm64-${{ hashFiles('kugou_api_server/rust/Cargo.lock') }}
+          restore-keys: |
+            rust-android-arm64-
+
+      - name: Build Rust Android server (arm64-v8a)
+        working-directory: kugou_api_server/rust
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          NDK="$SDK_ROOT/ndk/28.2.13676358"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$BIN/aarch64-linux-android21-clang"
+          CC_aarch64_linux_android="$BIN/aarch64-linux-android21-clang" \
+          AR_aarch64_linux_android="$BIN/llvm-ar" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android21-clang" \
+          cargo build --release --target aarch64-linux-android --locked
+          cp target/aarch64-linux-android/release/libkugou_server.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
+          ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
+          rm -rf target
+
+      - name: Upload rebuilt arm64 Rust library
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MD3Music-Rust-${{ inputs.build_name }}-arm64-v8a
+          path: android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Cache Gradle
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -93,6 +132,14 @@ jobs:
       - name: Flutter pub get
         run: flutter pub get
 
+      - name: Flutter analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run VIP session regression tests
+        run: >-
+          flutter test --reporter expanded --concurrency=1
+          test/services/vip_session_refresh_test.dart
+
       - name: Tune Gradle memory for GitHub-hosted runner
         run: |
           sed -i -E 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=256m/' android/gradle.properties
@@ -105,7 +152,7 @@ jobs:
           lib="android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
           test -s "$lib"
           ls -lh "$lib"
-          echo "Using committed arm64 Rust library; no Rust rebuild in this workflow."
+          echo "Using freshly rebuilt arm64 Rust library from this workflow."
 
       - name: Configure release signing
         env:

@@ -536,7 +536,15 @@ pub fn handle_openplat(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRes
 pub fn handle_qr_check(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
     let mut res = forward(
         q, ctx, "GET", "/v2/get_userinfo_qrcode", Some("https://login-user.kugou.com"),
-        Some(json!({ "plat": 4, "appid": 3116, "srcappid": 2919, "qrcode": q_str(q, "key", "") })),
+        Some(json!({
+            "plat": 4,
+            "appid": 3116,
+            "srcappid": 2919,
+            "qrcode": q_str(q, "key", ""),
+            // 与上游 Node login_qr_check 对齐：扫码校验必须带设备 dev，
+            // 否则签发的 token 在后续 /login/token 续期时可能被判 20018。
+            "dev": c_str(q, "KUGOU_API_DEV"),
+        })),
         None, "web", &[], false, false,
     )?;
     let mut body = res.body.to_json();
@@ -556,6 +564,13 @@ pub fn handle_qr_check(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRes
         }
         if body.get("userid").is_none() {
             body["userid"] = json!(userid);
+        }
+        let t1 = crate::modules::or_str(&data, "t1", "");
+        if !t1.is_empty() {
+            res.cookie.push(format!("t1={}", t1));
+            if body.get("t1").is_none() {
+                body["t1"] = json!(t1);
+            }
         }
         let vip_token = crate::modules::or_str(&data, "vip_token", "");
         if !vip_token.is_empty() {
@@ -680,6 +695,9 @@ pub fn handle_token(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRespon
     m.insert("userid".into(), json!(userid));
     m.insert("clienttime_ms".into(), json!(date_now));
     m.insert("dev".into(), json!(c_str(q, "KUGOU_API_DEV")));
+    // 概念版官方登录体还会带 gitversion；补上与 kugou_sdk/官方一致的字段，
+    // 降低续期请求被上游按异常客户端拒绝（20018）的概率。
+    m.insert("gitversion".into(), json!("5f0b7c4"));
     let mut res = forward(
         q, ctx, "POST", "/v5/login_by_token", Some("http://login.user.kugou.com"),
         None, Some(Value::Object(m)), "android", &[], false, false,
