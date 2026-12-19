@@ -94,6 +94,8 @@ class SaverFavoritesController extends ChangeNotifier {
   int _nextPage = 1;
   int _totalCount = 0;
   int _serverTotal = 0;
+  String _resolvedListId = '';
+  bool _usingGlobalFallback = false;
 
   SaverFavoritesStatus get status => _status;
   List<Song> get songs => List<Song>.unmodifiable(_songs);
@@ -117,6 +119,9 @@ class SaverFavoritesController extends ChangeNotifier {
 
   Future<KugouPlaylistBrief?> _resolveDefaultPlaylist() async {
     final result = await _api.getAllUserPlaylists(noCache: true);
+    if (result == null) {
+      throw const SaverFavoritesException('读取账号歌单失败，请检查登录状态或网络后重试');
+    }
     return findSaverFavoritePlaylist(result);
   }
 
@@ -127,6 +132,14 @@ class SaverFavoritesController extends ChangeNotifier {
   ) {
     final override = _fetchOverride;
     if (override != null) return override(listId, page, size);
+    if (_usingGlobalFallback) {
+      return _api.getPlaylistSongs(
+        listId,
+        page: page,
+        pagesize: size,
+        noCache: true,
+      );
+    }
     return _api.getPlaylistSongsByListid(
       listid: listId,
       page: page,
@@ -149,6 +162,8 @@ class SaverFavoritesController extends ChangeNotifier {
     _nextPage = 1;
     _totalCount = 0;
     _serverTotal = 0;
+    _resolvedListId = '';
+    _usingGlobalFallback = false;
     _notify();
   }
 
@@ -177,6 +192,8 @@ class SaverFavoritesController extends ChangeNotifier {
     _nextPage = 1;
     _totalCount = 0;
     _serverTotal = 0;
+    _resolvedListId = '';
+    _usingGlobalFallback = false;
     _notify();
 
     try {
@@ -191,6 +208,8 @@ class SaverFavoritesController extends ChangeNotifier {
       if (listId.isEmpty) {
         throw const SaverFavoritesException('收藏歌单缺少可用标识，无法读取歌曲');
       }
+      _resolvedListId = listId;
+      _usingGlobalFallback = playlist.listId.isEmpty;
       final page = await _fetchPage(listId, 1, pageSize);
       if (_isStale(generation)) return;
       if (page == null) {
@@ -207,6 +226,7 @@ class SaverFavoritesController extends ChangeNotifier {
         rawCount: page.songs.length,
         addedCount: _songs.length,
       );
+      if (!_hasMore) _totalCount = _songs.length;
       _status = SaverFavoritesStatus.ready;
     } catch (e) {
       if (_isStale(generation)) return;
@@ -247,7 +267,7 @@ class SaverFavoritesController extends ChangeNotifier {
       return;
     }
     final generation = _generation;
-    final listId = _playlist?.listId ?? '';
+    final listId = _resolvedListId;
     if (listId.isEmpty) return;
     final pageNumber = _nextPage;
     _loadingMore = true;
@@ -279,6 +299,7 @@ class SaverFavoritesController extends ChangeNotifier {
           addedCount: added,
         );
       }
+      if (!_hasMore) _totalCount = _songs.length;
     } catch (e) {
       if (_isStale(generation)) return;
       debugPrint('[SaverFavorites] 加载更多收藏失败: $e');

@@ -59,6 +59,20 @@ class _SaverBatchSaveDialogState extends State<SaverBatchSaveDialog> {
         final current = _controller.currentEntry;
         final failures = _controller.failures;
         final finished = _started && !_controller.running;
+        final stoppedWithPending =
+            _controller.canceledCount > 0 || _controller.skippedCount > 0;
+        final allCompleted =
+            total > 0 && _controller.completedCount == total && !stoppedWithPending;
+        final String resultTitle;
+        if (failures.isNotEmpty) {
+          resultTitle = '批量保存结束，有 ${failures.length} 首未成功';
+        } else if (total == 0) {
+          resultTitle = '没有可保存的歌曲';
+        } else if (allCompleted) {
+          resultTitle = '全部保存成功';
+        } else {
+          resultTitle = '已停止保存';
+        }
         return PopScope(
           canPop: !running,
           child: AlertDialog(
@@ -110,16 +124,14 @@ class _SaverBatchSaveDialogState extends State<SaverBatchSaveDialog> {
                       Row(
                         children: [
                           Icon(
-                            failures.isEmpty ? Icons.check_circle_rounded : Icons.info_rounded,
-                            color: failures.isEmpty ? scheme.primary : scheme.tertiary,
+                            (allCompleted || total == 0) && failures.isEmpty ? Icons.check_circle_rounded : Icons.info_rounded,
+                            color: (allCompleted || total == 0) && failures.isEmpty ? scheme.primary : scheme.tertiary,
                             size: 30,
                           ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              failures.isEmpty
-                                  ? (_controller.completedCount == 0 ? '已停止，没有保存歌曲' : '批量保存完成')
-                                  : '批量保存结束，有 ${failures.length} 首未成功',
+                              resultTitle,
                               style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
                             ),
                           ),
