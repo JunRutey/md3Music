@@ -390,10 +390,10 @@ class LyricPreferences extends ChangeNotifier {
 
   /// 当前行垂直锚位（默认 0.35，范围 0.05~0.65 关于 0.35 对称）。
   ///
-  /// 上沿保留原全局上限 0.65（当前行偏下），下沿由 0.15 放宽到 0.05
+  /// 上沿保留原全局上限 0.65（当前行偏下），下沿由基线 0.15 放宽到 0.05
   /// （当前行更贴近顶部），使 0.35 正好落在正中、两侧各 0.30 行程。
-  static double get minAlignPositionForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.05 : minAlignPosition;
+  /// 所有平台取同一范围：默认值恒为范围正中，两侧对称可调。
+  static double get minAlignPositionForCurrentPlatform => 0.05;
   static double get maxAlignPositionForCurrentPlatform =>
       Platform.isWindows || Platform.isAndroid ? 0.65 : maxAlignPosition;
   static double get defaultAlignPositionForCurrentPlatform =>
