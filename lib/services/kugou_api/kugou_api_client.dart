@@ -4200,9 +4200,42 @@ class KugouApiClient {
         userid: currentUserid,
         collectSetCookies: setCookies,
       );
-      if (result == null) return false;
+      if (result == null) {
+        debugPrint('[VIP-DIAG] refresh result=null');
+        return false;
+      }
       final rawStatus = result['status'];
       final statusOk = rawStatus == 1 || rawStatus == '1' || rawStatus == 1.0;
+      final rawDataForDiag = result['data'];
+      String diagLen(dynamic v) {
+        if (v == null) return 'null';
+        final s = v.toString();
+        return s.isEmpty ? 'empty' : 'len=${s.length}';
+      }
+      debugPrint(
+        '[VIP-DIAG] refresh status=$rawStatus error_code=${result['error_code']} '
+        'error_msg=${result['error_msg']} msg=${result['msg']} '
+        'data=${rawDataForDiag is Map ? rawDataForDiag.keys.toList() : rawDataForDiag.runtimeType} '
+        'cookieNames=${setCookies.map((c) => c.split('=').first.trim()).toList()}',
+      );
+      if (rawDataForDiag is Map) {
+        debugPrint(
+          '[VIP-DIAG] data token=${diagLen(rawDataForDiag['token'])} '
+          'userid=${rawDataForDiag['userid']} vip_token=${diagLen(rawDataForDiag['vip_token'])} '
+          'vip_type=${rawDataForDiag['vip_type']} secu=${diagLen(rawDataForDiag['secu_params'])} '
+          't1=${diagLen(rawDataForDiag['t1'])}',
+        );
+      }
+      for (final c in setCookies) {
+        final pair = c.split(';').first.trim();
+        final eq = pair.indexOf('=');
+        if (eq <= 0) continue;
+        final name = pair.substring(0, eq).trim();
+        if (name == 'vip_token' || name == 'vip_type' || name == 'token') {
+          final value = pair.substring(eq + 1).trim();
+          debugPrint('[VIP-DIAG] cookie $name len=${value.length}');
+        }
+      }
       if (!statusOk) return false;
       // Rust 的 /login/token 会把续期得到的新 token / vip_token 写进
       // Set-Cookie（与上游 Node 模块返回的 res.cookie 一致），新 vip_token

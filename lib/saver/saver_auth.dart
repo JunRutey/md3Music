@@ -33,11 +33,16 @@ class SaverAuthController extends ChangeNotifier {
   Future<void> initialize() async {
     await _api.isLoggedInWhenReady();
     unawaited(_api.registerDevice());
+    debugPrint(
+      '[VIP-DIAG] initialize loggedIn=${_api.isLoggedIn} hasVip=${_api.hasVipToken} '
+      'userid=${_api.userid}',
+    );
     if (_api.isLoggedIn && !_api.hasVipToken) {
       _refreshing = true;
       _notify();
       await _api.refreshSession();
       _refreshing = false;
+      debugPrint('[VIP-DIAG] initialize after refresh hasVip=${_api.hasVipToken}');
     }
     _initializing = false;
     _notify();
@@ -77,6 +82,9 @@ class SaverAuthController extends ChangeNotifier {
     _notify();
     await _api.refreshSession();
     _refreshing = false;
+    debugPrint(
+      '[VIP-DIAG] manual refresh done loggedIn=${_api.isLoggedIn} hasVip=${_api.hasVipToken}',
+    );
     _notify();
     return _api.hasVipToken;
   }
