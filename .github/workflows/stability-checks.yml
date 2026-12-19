@@ -97,6 +97,9 @@ jobs:
           test/providers/kugou_provider_test.dart
           test/services/player_provider_request_race_test.dart
 
+      - name: Run saver profile, favorites, batch save and playback regressions
+        run: flutter test --reporter expanded --concurrency=1 test/saver/
+
       - name: Run local server, API, and persistence regressions
         run: >-
           flutter test --reporter expanded --concurrency=1
