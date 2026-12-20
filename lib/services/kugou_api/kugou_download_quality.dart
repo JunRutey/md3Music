@@ -169,6 +169,32 @@ class KugouQualityOption {
 
   bool get isKnownDownloadTier => KugouDownloadQuality.byCode(quality) != null;
 
+  /// 复制能力条目并替换指定字段；用于把实际取址核验结果写回元数据。
+  KugouQualityOption copyWith({
+    bool? reported,
+    bool? exists,
+    bool? obtainable,
+    bool? selectable,
+    String? reason,
+  }) {
+    return KugouQualityOption(
+      quality: quality,
+      label: label,
+      reported: reported ?? this.reported,
+      exists: exists ?? this.exists,
+      obtainable: obtainable ?? this.obtainable,
+      freeListen: freeListen,
+      needVip: needVip,
+      requireVipType: requireVipType,
+      filesize: filesize,
+      sizeText: sizeText,
+      bitrate: bitrate,
+      container: container,
+      selectable: selectable ?? this.selectable,
+      reason: reason ?? this.reason,
+    );
+  }
+
   String? get vipRequirementLabel {
     final raw = requireVipType?.trim().toLowerCase() ?? '';
     if (raw.isEmpty) return needVip ? 'VIP' : null;
@@ -197,6 +223,8 @@ class KugouQualityOption {
         return '音质信息未返回此档位';
       case 'obtainability_not_reported':
         return '上游未返回可获取状态，无法确认';
+      case 'probe_not_obtainable':
+        return '当前账号未取得此档位的完整音频';
       default:
         return '当前不可下载';
     }
@@ -246,6 +274,58 @@ class KugouQualityCapabilities {
   );
 
   bool get hasSelectable => options.any((o) => o.selectable && o.isKnownDownloadTier);
+
+  /// 歌曲确实提供、但上游没有给出当前账号 `obtainable` 的已验证下载档位。
+  ///
+  /// 上游 `/v2/get_res_privilege/lite` 的原始响应可能只有 `relate_goods`，
+  /// 其中的 `privilege/status` 是歌曲的付费门槛，不是当前登录账号的授权结果。
+  /// 这些档位必须由服务层用当前凭证实际取址核验，不能直接放行或直接判死。
+  List<String> get tiersNeedingEntitlementProbe => options
+      .where(
+        (o) =>
+            o.exists &&
+            o.isKnownDownloadTier &&
+            !o.selectable &&
+            o.reason == 'obtainability_not_reported',
+      )
+      .map((o) => o.quality)
+      .toList(growable: false);
+
+  /// 写入账号实际取址核验的结果。
+  ///
+  /// [confirmed] 只能包含“已解析到与档位严格一致、非试听的完整音频地址”的档位。
+  /// 只在元数据未给出 `obtainable` 的档位上生效：上游明确标记不可获取、仅试听、
+  /// 未提供的档位不会因为一次探针调用而被提升为可选。
+  KugouQualityCapabilities withProbedObtainability(Set<String> confirmed) {
+    final normalized = confirmed
+        .map(KugouDownloadQuality.normalizeCode)
+        .toSet();
+    final updated = <KugouQualityOption>[];
+    for (final o in options) {
+      final canApplyProbe =
+          o.exists &&
+          o.isKnownDownloadTier &&
+          !o.selectable &&
+          o.reason == 'obtainability_not_reported';
+      if (!canApplyProbe) {
+        updated.add(o);
+        continue;
+      }
+      final ok = normalized.contains(o.quality);
+      updated.add(
+        o.copyWith(
+          reported: true,
+          obtainable: ok,
+          selectable: ok,
+          reason: ok ? 'available' : 'probe_not_obtainable',
+        ),
+      );
+    }
+    return _finalize(
+      source: '$source+url_probe',
+      options: updated,
+    );
+  }
 
   List<KugouQualityOption> get selectableOptions {
     final byCode = <String, KugouQualityOption>{

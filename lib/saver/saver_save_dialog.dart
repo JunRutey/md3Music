@@ -156,12 +156,12 @@ class _SaverSaveDialogState extends State<SaverSaveDialog> {
       return const [
         LinearProgressIndicator(),
         SizedBox(height: 14),
-        Text('正在核对 VIP 权益并查询本歌曲可用音质…', textAlign: TextAlign.center),
+        Text('正在用当前账号核验本歌曲实际可下载的音质…', textAlign: TextAlign.center),
       ];
     }
     return [
       Text(
-        '请手动选择本次下载的音质。不会自动取最高档；确认之前不会取流或下载。',
+        '请手动选择本次下载的音质。不会自动取最高档；核验只解析地址、不下载音频，确认后才会保存文件。',
         style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
       ),
       if (_optionsError != null) ...[

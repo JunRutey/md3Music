@@ -342,11 +342,15 @@ class VipAudioSaveService extends ChangeNotifier {
     return VipAudioSaveResult.canceled();
   }
 
-  /// 下载前探测当前账号对这首歌曲可获取的音质档位，不发起任何下载或取流。
+  /// 下载前探测当前账号对这首歌曲可获取的音质档位，不下载任何音频。
   ///
-  /// 只读取 `/privilege/lite` 的 `exists/obtainable`，并将结果规范化为下载面板
-  /// 的五档选项；缺少 `obtainable` 或仅 `free_listen` 的档位不会被当成可下载。
-  /// 这里不自动勾选任何档位，选择权与开始下载都由用户显式操作。
+  /// 先读取 `/privilege/lite` 的歌曲档位元数据。上游原始响应并不总是返回
+  /// `quality_vip[].obtainable`：旧的 `relate_goods` 只描述歌曲提供哪些档位以及
+  /// 付费门槛，`privilege != 0` 不能当作当前登录账号无权获取。对这类
+  /// “歌曲有该档、但上游未给账号可取状态”的已验证档位，再用当前账号凭证调用
+  /// 与正式下载相同的解析接口逐档核验；只有解析到档位严格一致、非试听、非空的
+  /// 链接才标记为可选。核验只解析地址，不请求音频字节，不自动勾选任何档位，
+  /// 选择权与开始下载仍由用户显式操作。
   Future<VipDownloadOptionsResult> loadDownloadOptions(Song song) async {
     if (isBusy) {
       return VipDownloadOptionsResult.failure('已有高品质音频保存任务进行中');
@@ -404,15 +408,68 @@ class VipAudioSaveService extends ChangeNotifier {
         source: caps.source,
       );
     }
+
+    // 上游没有给出账号可获取状态时，用当前已登录凭证实际解析一遍。
+    // 这与正式下载使用同一套服务端校验，因此不会把歌曲的“付费门槛”误判为
+    // 当前账号无权，也不会仅凭会员自称就把不可取的档位放出来。
+    final needProbe = caps.tiersNeedingEntitlementProbe;
+    if (!caps.hasSelectable && needProbe.isNotEmpty) {
+      final confirmed = await _probeObtainableTiers(api, song, needProbe);
+      caps = caps.withProbedObtainability(confirmed);
+    }
+
     final options = List<KugouQualityOption>.unmodifiable(caps.downloadOptions);
     if (!caps.hasSelectable) {
       return VipDownloadOptionsResult.failure(
-        '上游未确认当前账号可下载的音质档位。请检查 VIP 凭证是否有效，或该歌曲的权益是否受限；不会自动替你选择或降级。',
+        '已用当前账号核验各档位，但没有取得与档位一致、非试听的完整音频。会员等级本身不代表每首歌都提供对应档位；也可能是凭证已过期、歌曲权益受限或上游暂时不可用。不会自动替你选择或降级。',
         options: options,
         source: caps.source,
       );
     }
     return VipDownloadOptionsResult.success(options, caps.source);
+  }
+
+  /// 用当前登录凭证逐档解析音频地址，返回确认可获取完整音频的档位代号。
+  ///
+  /// 只调用与 [saveSong] 相同的 [KugouApiClient.getSongUrlForSelectedQuality]，
+  /// 不跟随链接、不下载音频；单档失败或异常只代表该档未通过核验，不中断其他档位。
+  Future<Set<String>> _probeObtainableTiers(
+    KugouApiClient api,
+    Song song,
+    List<String> tiers,
+  ) async {
+    final confirmed = <String>{};
+    for (final code in tiers) {
+      final cancelToken = CancelToken();
+      final deadline = Timer(
+        const Duration(seconds: 15),
+        () => cancelToken.cancel('tier entitlement probe timed out'),
+      );
+      try {
+        final resolved = await api.getSongUrlForSelectedQuality(
+          song.id,
+          quality: code,
+          albumId: song.albumId,
+          albumAudioId: song.albumAudioId,
+          cancelToken: cancelToken,
+        );
+        if (resolved != null &&
+            resolved.url.isNotEmpty &&
+            !resolved.isTrial &&
+            KugouDownloadQuality.normalizeCode(resolved.quality) == code &&
+            KugouDownloadQuality.byCode(code) != null) {
+          confirmed.add(code);
+        }
+      } catch (e) {
+        debugPrint('[VipAudioSave] 核验档位 $code 失败: $e');
+      } finally {
+        deadline.cancel();
+      }
+    }
+    debugPrint(
+      '[VipAudioSave] 实际取址核验完成: 待核验=${tiers.join(",")} 已确认=${confirmed.join(",")}',
+    );
+    return confirmed;
   }
 
   /// 确认登录与 VIP 凭证；返回 null 表示就绪，否则返回可直接展示的失败原因。

@@ -241,4 +241,197 @@ void main() {
       );
     });
   });
+
+  group('上游仅返回 relate_goods 时的账号实际取址核验', () {
+    // 2026-12-20 对参考实现实际请求观察到的原始响应形状：顶层没有
+    // quality_vip；relate_goods 中 privilege=10/status=0/pay_type=3 只表示
+    // 这是一首需要会员或付费的歌曲，不能据此断言已登录的 SVIP 无权获取。
+    Map<String, dynamic> paidSongWithoutQualityVip() => {
+      'status': 1,
+      'error_code': 0,
+      'data': [
+        {
+          'hash': 'ABC',
+          'relate_goods': [
+            {
+              'quality': '128',
+              'level': 2,
+              'privilege': 10,
+              'status': 0,
+              'pay_type': 3,
+              'info': {'filesize': 3284949, 'bitrate': 128, 'extname': 'mp3'},
+            },
+            {
+              'quality': '320',
+              'level': 4,
+              'privilege': 10,
+              'status': 0,
+              'pay_type': 3,
+              'info': {'filesize': 8212061, 'bitrate': 320, 'extname': 'mp3'},
+            },
+            {
+              'quality': 'flac',
+              'level': 5,
+              'privilege': 10,
+              'status': 0,
+              'pay_type': 3,
+              'info': {'filesize': 22210018, 'bitrate': 865, 'extname': 'flac'},
+            },
+            {
+              'quality': 'high',
+              'level': 6,
+              'privilege': 10,
+              'status': 0,
+              'pay_type': 3,
+              'info': {'filesize': 41932127, 'bitrate': 1634, 'extname': 'flac'},
+            },
+            {
+              'quality': 'viper_tape',
+              'level': 0,
+              'privilege': 10,
+              'status': 0,
+              'pay_type': 3,
+              'info': {'filesize': 8212061, 'bitrate': 320, 'extname': ''},
+            },
+            {
+              'quality': 'viper_atmos',
+              'level': 0,
+              'privilege': 10,
+              'status': 0,
+              'pay_type': 3,
+            },
+            {
+              'quality': 'viper_clear',
+              'level': 0,
+              'privilege': 10,
+              'status': 0,
+              'pay_type': 3,
+            },
+          ],
+        },
+      ],
+    };
+
+    test('原始响应没有 quality_vip：付费门槛不被当成账号无权，五档等待核验', () {
+      final caps = KugouQualityCapabilities.parse(
+        paidSongWithoutQualityVip(),
+        'abc',
+      );
+      expect(caps.source, 'relate_goods');
+      expect(caps.hasSelectable, isFalse);
+      expect(caps.downloadOptions.map((o) => o.quality).toList(), [
+        'viper_tape',
+        'high',
+        'flac',
+        '320',
+        '128',
+      ]);
+      for (final o in caps.downloadOptions) {
+        expect(o.exists, isTrue, reason: o.quality);
+        expect(o.obtainable, isNull, reason: o.quality);
+        expect(o.selectable, isFalse, reason: o.quality);
+        expect(o.reason, 'obtainability_not_reported', reason: o.quality);
+      }
+      expect(caps.tiersNeedingEntitlementProbe.toSet(), {
+        'viper_tape',
+        'high',
+        'flac',
+        '320',
+        '128',
+      });
+      // 全景声/超清只在诊断里出现，不送进取址核验，也不进入下载面板。
+      expect(caps.tiersNeedingEntitlementProbe, isNot(contains('viper_atmos')));
+      expect(caps.tiersNeedingEntitlementProbe, isNot(contains('viper_clear')));
+    });
+
+    test('只把实际解析到完整音频的档位写成可选，失败档位不冒充可获取', () {
+      final caps = KugouQualityCapabilities.parse(
+        paidSongWithoutQualityVip(),
+        'abc',
+      );
+      final probed = caps.withProbedObtainability({
+        'high',
+        'flac',
+        '320',
+        '128',
+      });
+      expect(probed.source, 'relate_goods+url_probe');
+      expect(probed.hasSelectable, isTrue);
+      expect(
+        probed.selectableOptions.map((o) => o.quality).toList(),
+        ['high', 'flac', '320', '128'],
+      );
+      expect(probed.bestDownloadable, 'high');
+      for (final code in ['high', 'flac', '320', '128']) {
+        final option = probed.optionFor(code)!;
+        expect(option.obtainable, isTrue, reason: code);
+        expect(option.selectable, isTrue, reason: code);
+        expect(option.reason, 'available', reason: code);
+        expect(option.statusText, '账号可获取', reason: code);
+      }
+      final tape = probed.optionFor('viper_tape')!;
+      expect(tape.exists, isTrue);
+      expect(tape.obtainable, isFalse);
+      expect(tape.selectable, isFalse);
+      expect(tape.reason, 'probe_not_obtainable');
+      expect(tape.statusText, '当前账号未取得此档位的完整音频');
+      expect(tape.statusText, isNot(contains('上游未返回')));
+      expect(probed.tiersNeedingEntitlementProbe, isEmpty);
+      expect(probed.downloadOptions.length, 5);
+    });
+
+    test('全部档位核验失败时仍然没有可点选档位', () {
+      final caps = KugouQualityCapabilities.parse(
+        paidSongWithoutQualityVip(),
+        'abc',
+      );
+      final probed = caps.withProbedObtainability(const <String>{});
+      expect(probed.hasSelectable, isFalse);
+      expect(probed.selectableOptions, isEmpty);
+      expect(probed.bestDownloadable, isNull);
+      for (final option in probed.downloadOptions) {
+        expect(option.selectable, isFalse, reason: option.quality);
+        expect(option.obtainable, isFalse, reason: option.quality);
+        expect(option.reason, 'probe_not_obtainable', reason: option.quality);
+      }
+    });
+
+    test('取址结果不能提升上游明确拒绝、仅试听或未提供的档位', () {
+      final caps = KugouQualityCapabilities.parse(
+        _respWithQualityVip([
+          {'quality': 'viper_tape', 'exists': 1, 'obtainable': 0},
+          {'quality': 'high', 'exists': 0, 'obtainable': 0},
+          {
+            'quality': 'flac',
+            'exists': 1,
+            'obtainable': 0,
+            'free_listen': 1,
+          },
+          {'quality': '320', 'exists': 1},
+        ]),
+        'abc',
+      );
+      expect(caps.tiersNeedingEntitlementProbe, ['320']);
+      final probed = caps.withProbedObtainability({
+        'viper_tape',
+        'high',
+        'flac',
+        '320',
+      });
+      expect(probed.selectableOptions.map((o) => o.quality).toList(), ['320']);
+      expect(probed.bestDownloadable, '320');
+      final tape = probed.optionFor('viper_tape')!;
+      expect(tape.reason, 'not_obtainable');
+      expect(tape.selectable, isFalse);
+      final high = probed.optionFor('high')!;
+      expect(high.reason, 'not_provided');
+      expect(high.selectable, isFalse);
+      final flac = probed.optionFor('flac')!;
+      expect(flac.reason, 'free_listen_only');
+      expect(flac.selectable, isFalse);
+      final q320 = probed.optionFor('320')!;
+      expect(q320.reason, 'available');
+      expect(q320.selectable, isTrue);
+    });
+  });
 }

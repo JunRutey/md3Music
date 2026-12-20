@@ -201,7 +201,7 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: Text('正在核对账号权益并查询本歌曲可用音质…', style: tt.bodyMedium),
+            child: Text('正在用当前账号核验本歌曲实际可下载的音质…', style: tt.bodyMedium),
           ),
         ],
       );
@@ -210,7 +210,7 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '请选择本次要下载的档位。不会自动取最高档；点「开始下载」之前不会取流或下载。',
+          '请选择本次要下载的档位。不会自动取最高档；核验只解析地址、不下载音频，点「开始下载」后才会保存文件。',
           style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
         ),
         if (_optionsError != null) ...[
