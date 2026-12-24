@@ -431,6 +431,10 @@ jobs:
           android-abis: ''
           windows: 'true'
 
+      - name: Install unzip for flutter-action
+        shell: pwsh
+        run: choco install unzip -y --no-progress
+
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -478,4 +482,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ needs.build-android.outputs.tag }}" md3music-windows-*.zip --repo "$env:GITHUB_REPOSITORY" --clobber
+
 
