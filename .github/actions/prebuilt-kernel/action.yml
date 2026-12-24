@@ -1,0 +1,98 @@
+name: Fetch prebuilt Rust kernel
+description: 下载上游 kugou-api-core Release 预编译宿主库（.so/.dll）并校验 SHA256，不在本 workflow 编译 Rust
+
+# 上游 kugou-api-core 的 release.yml 会在每个内核 tag 发布时构建并上传：
+#   libkugou_server-android-arm64-v8a.so  (+ .sha256)
+#   libkugou_server-android-armeabi-v7a.so (+ .sha256)
+#   kugou_server-windows-x86_64.dll      (+ .sha256)
+# 本 action 只下载与放置，失败即报错退出，不静默回退到仓库内可能过期的 .so。
+
+inputs:
+  kernel-version:
+    description: 上游 kugou-api-core Release tag（留空 = 自动取最新正式发行版）
+    required: false
+    default: ''
+  kernel-repo:
+    description: 上游内核仓库（owner/repo）
+    required: false
+    default: 'JunRutey/kugou-api-core'
+  android-abis:
+    description: 需要放置到 jniLibs 的 ABI（空格分隔：arm64-v8a / armeabi-v7a；留空则跳过 Android）
+    required: false
+    default: ''
+  windows:
+    description: 是否下载 Windows x86_64 kugou_server.dll（下载到 build/prebuilt/kugou_server.dll）
+    required: false
+    default: 'false'
+
+outputs:
+  kernel-tag:
+    description: 实际使用的上游内核 Release tag
+    value: ${{ steps.fetch.outputs.kernel_tag }}
+
+runs:
+  using: composite
+  steps:
+    - id: fetch
+      shell: bash
+      env:
+        KERNEL_VERSION: ${{ inputs.kernel-version }}
+        KERNEL_REPO: ${{ inputs.kernel-repo }}
+        ANDROID_ABIS: ${{ inputs.android-abis }}
+        NEED_WINDOWS: ${{ inputs.windows }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        tag="$KERNEL_VERSION"
+        if [ -z "$tag" ]; then
+          tag="$(gh api "repos/${KERNEL_REPO}/releases/latest" --jq .tag_name)"
+        fi
+        if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+          echo "::error::无法解析上游内核 ${KERNEL_REPO} 的最新 Release tag"
+          exit 1
+        fi
+        echo "kernel_tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "使用上游预编译内核：${KERNEL_REPO} @ ${tag}"
+
+        base="https://github.com/${KERNEL_REPO}/releases/download/${tag}"
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+
+        fetch_verified() {
+          local asset="$1" dest="$2"
+          echo "==> 下载 $asset"
+          curl -fL --retry 3 --retry-delay 3 -o "$tmp/$asset" "$base/$asset"
+          curl -fL --retry 3 --retry-delay 3 -o "$tmp/$asset.sha256" "$base/$asset.sha256"
+          (cd "$tmp" && sha256sum -c "$asset.sha256")
+          mkdir -p "$(dirname "$dest")"
+          cp "$tmp/$asset" "$dest"
+          ls -lh "$dest"
+        }
+
+        for abi in $ANDROID_ABIS; do
+          case "$abi" in
+            arm64-v8a|armeabi-v7a) ;;
+            *) echo "::error::不支持的预编译 Android ABI：$abi"; exit 1 ;;
+          esac
+          dest="android/app/src/main/jniLibs/${abi}/libkugou_server.so"
+          fetch_verified "libkugou_server-android-${abi}.so" "$dest"
+          if [ "$(head -c 4 "$dest" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+            echo "::error::下载的 $dest 不是 ELF 动态库"
+            exit 1
+          fi
+          if ! grep -aq '/identity' "$dest"; then
+            echo "::error::$dest 不含 /identity 路由（不是预期的 v0.3.0+ 内核）"
+            exit 1
+          fi
+          echo "校验通过：ELF arm 库且包含 /identity 内核接口"
+        done
+
+        if [ "$NEED_WINDOWS" = "true" ]; then
+          dll="build/prebuilt/kugou_server.dll"
+          fetch_verified "kugou_server-windows-x86_64.dll" "$dll"
+          if [ "$(head -c 2 "$dll")" != "MZ" ]; then
+            echo "::error::下载的 $dll 不是有效的 PE DLL"
+            exit 1
+          fi
+          echo "校验通过：PE DLL"
+        fi

@@ -1,7 +1,10 @@
 name: Debug Build & Test
 
-# 手动触发：构建 debug APK 用于无线 ADB 测试
-# debug APK 保留调试符号 + 可抓取 logcat 日志
+# 手动测试构建（合并了原 ci.yml 的手动测试包用途；不再在 CI 里交叉编译 Rust）。
+# - build_type=debug：保留调试符号供 logcat / ADB 测试。
+# - build_type=release：开混淆并上传符号表，仅上传 artifact（不创建 GitHub Release）。
+# - Rust 内核来自上游 kugou-api-core Release 的预编译 .so（默认最新发行版，可指定 tag）。
+
 on:
   workflow_dispatch:
     inputs:
@@ -13,8 +16,17 @@ on:
           - debug
           - release
         default: 'debug'
-      notes:
-        description: '构建说明（可选）'
+      packages:
+        description: '构建哪些安装包'
+        required: true
+        type: choice
+        options:
+          - all
+          - lite
+          - apple-music
+        default: 'all'
+      kernel_version:
+        description: '上游 kugou-api-core Release tag（留空 = 最新发行版）'
         required: false
         type: string
         default: ''
@@ -31,9 +43,9 @@ jobs:
   build-debug:
     name: Build Android ${{ matrix.package }} ${{ inputs.build_type == 'release' && 'Release' || 'Debug' }} APK
     runs-on: ubuntu-latest
+    if: ${{ github.event.inputs.packages == 'all' || matrix.package == github.event.inputs.packages }}
     timeout-minutes: 60
     strategy:
-      # 两种安装包各自独立归档；一个包失败不取消另一个包。
       fail-fast: false
       # 顺序构建，避免两个 Gradle 进程同时冷启动拉依赖触发 Maven Central 429。
       max-parallel: 1
@@ -41,12 +53,15 @@ jobs:
         include:
           - package: lite
             application_id: com.md3music.md3music
+            flavor_cn: 精简版
           - package: apple-music
             application_id: com.apple.android.music
+            flavor_cn: 随身听兼容版
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
       - name: Set up Java 17
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -56,7 +71,6 @@ jobs:
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
-          # setup-android@v3 默认还会安装已从 SDK 仓库移除的 tools 包。
           packages: platform-tools
 
       - name: Install Android SDK packages
@@ -74,42 +88,12 @@ jobs:
           channel: stable
           cache: true
 
-      # 测试包必须用当前源码 + 新版独立内核重建 Rust 动态库，
-      # 不能沿用仓库里旧内核编译出的预编译 arm64 so（否则标准版身份不生效）。
-      - name: Set up Rust (aarch64-linux-android)
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Fetch prebuilt Rust kernel (no cargo build)
+        id: kernel
+        uses: ./.github/actions/prebuilt-kernel
         with:
-          targets: aarch64-linux-android
-
-      - name: Cache Cargo registry
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: rust-android-arm64-${{ hashFiles('kugou_api_server/host/Cargo.lock') }}
-          restore-keys: |
-            rust-android-arm64-
-
-      - name: Checkout kernel repository (kugou-api-core v0.3.0)
-        working-directory: ${{ github.workspace }}
-        run: git clone --depth 1 --branch v0.3.0 "https://github.com/JunRutey/kugou-api-core.git" ../kugou-api-core
-
-      - name: Build Rust Android server (arm64-v8a, lite/standard kernel v0.3.0)
-        working-directory: kugou_api_server/host
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          NDK="$SDK_ROOT/ndk/28.2.13676358"
-          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          test -x "$BIN/aarch64-linux-android21-clang"
-          CC_aarch64_linux_android="$BIN/aarch64-linux-android21-clang" \
-          AR_aarch64_linux_android="$BIN/llvm-ar" \
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android21-clang" \
-          cargo build --release --target aarch64-linux-android --locked
-          cp target/aarch64-linux-android/release/libkugou_server.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
-          ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so"
-          rm -rf target
+          kernel-version: ${{ inputs.kernel_version }}
+          android-abis: arm64-v8a
 
       - name: Cache Gradle
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -121,7 +105,6 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      # Flutter 构建 APK
       - name: Flutter pub get
         run: flutter pub get
 
@@ -135,23 +118,24 @@ jobs:
           test/providers/kugou_identity_provider_test.dart
 
       - name: Flutter build APK
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+          APPLICATION_ID: ${{ matrix.application_id }}
+          PACKAGE: ${{ matrix.package }}
         run: |
           set -euo pipefail
-          # release 构建与 main.yml/ci.yml 同口径开混淆；符号表随 artifact 归档
-          # （debug 构建不开混淆，保留完整调试符号供 logcat/断点）。
-          obfuscate_args=''
-          if [[ "${{ inputs.build_type }}" == "release" ]]; then
-            obfuscate_args='--obfuscate --split-debug-info=build/symbols/${{ matrix.package }}'
+          obfuscate_args=()
+          if [[ "$BUILD_TYPE" == "release" ]]; then
+            obfuscate_args=(--obfuscate "--split-debug-info=build/symbols/${PACKAGE}")
           fi
-          # GitHub 共享 runner 偶发从 Maven Central 拉依赖收到 429（Too Many Requests），
-          # Flutter 自带的单次重试可能仍在限流窗口内；测试包按退避策略重试整个构建。
           ok=0
           for attempt in 1 2 3; do
             echo "==> flutter build attempt ${attempt}/3"
-            if flutter build apk --${{ inputs.build_type }} --flavor lite --split-per-abi \
+            if flutter build apk --${BUILD_TYPE} --flavor lite --split-per-abi \
               --target-platform android-arm64 \
-              --android-project-arg=md3ApplicationId=${{ matrix.application_id }} \
-              $obfuscate_args; then
+              --android-project-arg=md3EnableImpeller=true \
+              --android-project-arg=md3ApplicationId=${APPLICATION_ID} \
+              "${obfuscate_args[@]}"; then
               ok=1
               break
             fi
@@ -162,72 +146,62 @@ jobs:
           done
           test "$ok" = "1"
 
-      # ============================================================
-      # 产物改名为中文（便于区分）
-      # ============================================================
-      # 命名规则与 scripts/lib/common.ps1 的 Get-ApkDisplayName 必须同步。
-      # 两种包名均只构建 arm64-v8a。
       - name: Rename APK to Chinese display name
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+          FLAVOR_CN: ${{ matrix.flavor_cn }}
         run: |
           set -euo pipefail
           apk_dir="build/app/outputs/flutter-apk"
           ver="$(grep -m1 '^version:' pubspec.yaml | sed 's/^version:[[:space:]]*//' | cut -d+ -f1)"
-          if [[ "${{ matrix.package }}" == "apple-music" ]]; then
-            flavor_cn="随身听兼容版"
-          else
-            flavor_cn="精简版"
-          fi
-          src="$apk_dir/app-arm64-v8a-lite-${{ inputs.build_type }}.apk"
+          src="$apk_dir/app-arm64-v8a-lite-${BUILD_TYPE}.apk"
           if [[ ! -f "$src" ]]; then echo "::error::未找到构建产物 $src"; exit 1; fi
-          dst="$apk_dir/MD3音乐-${ver}-${flavor_cn}-64位-${{ inputs.build_type }}.apk"
+          dst="$apk_dir/MD3音乐-${ver}-${FLAVOR_CN}-64位-${BUILD_TYPE}.apk"
           mv "$src" "$dst"
           {
             echo "APK_FILE=$(basename "$dst")"
-            echo "FLAVOR_CN=${flavor_cn}"
+            echo "FLAVOR_CN=${FLAVOR_CN}"
           } >> "$GITHUB_ENV"
-          echo "=== 重命名后的产物 ==="
           ls -lh "$apk_dir"/
 
       - name: Verify APK
+        env:
+          APPLICATION_ID: ${{ matrix.application_id }}
+          BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           set -euo pipefail
           apk="build/app/outputs/flutter-apk/${APK_FILE}"
-          ls -lh build/app/outputs/flutter-apk/
-          if ! unzip -l "$apk" > /dev/null; then
-            echo "::error::产物损坏：$apk"; exit 1
-          fi
+          unzip -l "$apk" > /dev/null || { echo "::error::产物损坏：$apk"; exit 1; }
           echo "OK ($(du -h "$apk" | cut -f1))"
           aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
           badging="$("$aapt2" dump badging "$apk")"
           actual_package="$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
           actual_native="$(printf '%s\n' "$badging" | sed -n "s/^native-code: //p")"
-          echo "package=$actual_package (expected ${{ matrix.application_id }})"
+          echo "package=$actual_package (expected ${APPLICATION_ID})"
           echo "native-code=$actual_native (expected 'arm64-v8a')"
-          # 校验最终 APK 只含 arm64-v8a，并已启用 Impeller。
           "$aapt2" dump xmltree "$apk" --file AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
           echo '--- EnableImpeller manifest metadata ---'
           grep -A4 'io.flutter.embedding.android.EnableImpeller' "$RUNNER_TEMP/manifest.txt" || true
-          echo '--- native libraries in APK ---'
           unzip -l "$apk" | awk '{print $4}' | grep -E '^lib/' || true
           failed=0
-          if [[ "$actual_package" != "${{ matrix.application_id }}" ]]; then
-            echo "::error::APK applicationId 不符：$actual_package"
-            failed=1
+          if [[ "$actual_package" != "$APPLICATION_ID" ]]; then
+            echo "::error::APK applicationId 不符：$actual_package"; failed=1
           fi
           if [[ "$actual_native" != "'arm64-v8a'" ]]; then
-            echo "::error::APK native-code 不是仅 arm64-v8a：$actual_native"
-            failed=1
+            echo "::error::APK native-code 不是仅 arm64-v8a：$actual_native"; failed=1
           fi
-          # aapt2 对布尔元数据的输出随 build-tools/Flutter 版本变化：历史版本输出
-          # (type 0x12)0xffffffff，新版本输出 android:value(...)=true；两者都表示启用。
           if ! grep -A4 'io.flutter.embedding.android.EnableImpeller' "$RUNNER_TEMP/manifest.txt" | grep -Eq '0xffffffff|=true([[:space:]]|$)'; then
-            echo "::error::APK 未启用 Impeller（EnableImpeller 元数据缺失或不是 true）"
-            failed=1
+            echo "::error::APK 未启用 Impeller"; failed=1
           fi
           if unzip -l "$apk" | grep -E 'libonnxruntime|libtensorflowlite|assets/models/|assets/stem/' > /dev/null; then
-            echo "::error::lite 包含推理资产（3D/端侧分离 flavor 隔离失效）"; failed=1
+            echo "::error::lite 包含推理资产"; failed=1
+          fi
+          if [[ "$BUILD_TYPE" == "release" ]]; then
+            signer="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")"
+            echo "$signer" | grep -q "CN=MD3Music" || { echo "::error::release 包未使用持久 MD3Music 证书签名：$signer"; failed=1; }
           fi
           exit "$failed"
+
       - name: Upload APK
         if: ${{ !cancelled() && env.APK_FILE != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -237,7 +211,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # release 构建的混淆符号表（崩溃栈还原依据）；debug 构建无此目录，跳过
       - name: Upload obfuscation symbols
         if: inputs.build_type == 'release'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -245,6 +218,7 @@ jobs:
           name: obfuscation-symbols-${{ matrix.package }}
           path: |
             build/symbols/
+            build/app/outputs/mapping/**/mapping.txt
             android/app/build/outputs/mapping/**/mapping.txt
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30

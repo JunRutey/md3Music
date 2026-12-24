@@ -469,7 +469,7 @@ function Get-ApkEntries([string]$Path) {
 }
 # 在 APK 的 lib/arm64-v8a/libapp.so 里找 Dart 符号名（AOT 快照保留 ASCII 标识符；
 # 未开 --obfuscate，类/函数名可检索）。用于校验 TV 代码双向不编入。
-# 注意：仅本地构建口径有效——CI release（main.yml/ci.yml）2026-11-12 起开
+# 注意：仅本地构建口径有效——CI release（android-release.yml / debug-build.yml）2026-11-12 起开
 # --obfuscate，那边同口径校验已改查 --split-debug-info 符号表，勿混淆。
 #
 # ⚠️ 判据必须用**只在某一侧存在**的符号，不能含有公共依赖的标识符。

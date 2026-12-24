@@ -2,9 +2,9 @@ name: Stability Checks
 
 on:
   push:
-    branches: [rust-local-two, rust-local-force]
+    branches: [main, rust-local-force]
   pull_request:
-    branches: [rust-local-two, rust-local-force]
+    branches: [main, rust-local-force]
   workflow_dispatch:
 
 permissions:
@@ -195,23 +195,7 @@ jobs:
           dart run scripts/tools/gen_settings_search_index.dart
           git diff --exit-code -- lib/modules/settings/settings_search_index.g.dart
 
-  rust-core:
-    name: Rust local server regressions
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: ../kugou-api-core
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Checkout kernel repository (kugou-api-core)
-        working-directory: ${{ github.workspace }}
-        run: git clone --depth 1 --branch v0.3.0 "https://github.com/JunRutey/kugou-api-core.git" ../kugou-api-core
-
-      - name: Run server and API tests
-        run: cargo test --locked
+  # 注：上游内核自身的 cargo test 由 JunRutey/kugou-api-core 的 CI 负责，这里不再重复拉取编译。
 
   android-jvm:
     name: Android JVM regressions

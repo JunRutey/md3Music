@@ -112,7 +112,7 @@ $ReleaseDir = Join-Path $RepoRoot 'build\windows\x64\runner\Release'
 # 校验：$OrtZipSha256 为本机 2026-10-28 实际下载后 Get-FileHash 算出的值，并与 GitHub
 #   Releases API 的资产 digest 字段一致（GET /repos/microsoft/onnxruntime/releases/
 #   assets/555413217 → digest=sha256:c6ba98…）；同一个 zip 内两份 dll 解压后 CRC 亦全通过。
-#   CI/发布（.github/workflows/build-windows.yml、ci.yml、main.yml 的 Windows job）**不再**
+#   CI/发布（.github/workflows/build-windows.yml、android-release.yml 的 Windows job）**不再**
 #   打 3D 封面，也不下载本运行时；同一版本 + 哈希只服务本地 -With3D 构建。
 # vendor 入库策略：dll 不入库（zip 约 79MB、dll 约 13MB），缺失时按需下载到
 #   windows/vendor/onnxruntime/ 复用（仅 -With3D 会触发；PR 不得提交该目录）。

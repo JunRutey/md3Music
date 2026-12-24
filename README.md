@@ -4,8 +4,13 @@
 >
 > 默认入口 `lib/main.dart` 为极简音频保存器，保留 **搜索歌曲、账号收藏、原版精简播放器、保存高品质音频**，以及保存所需的酷狗登录/VIP 凭证刷新。登录后顶栏与账号面板展示酷狗头像和昵称；「收藏」页直接读取账号的「我喜欢」歌单，容量大时按页增量加载并可多选批量保存，列表显示真实专辑封面。播放器从原完整应用精简迁移：沿用原 `AudioService` 的单路主播放器音频焦点与高码率缓冲配置（修复 `audio_session` 与 Media3 双焦点内斗导致的起播即暂停），提供封面播放条/展开播放页、进度拖动、上一首/下一首、播放列表、红心收藏写回，以及试听保护、提前中断续播、平台错误恢复与 CDN 限速降档；歌词、音效、投屏、MV 等扩展功能未迁入。原完整应用入口归档在 `lib/legacy_main.dart`，默认界面不再可达其任何页面。Android 端登录后若响应缺少 `vip_token`，会通过 `/login/token` 刷新凭证后再保存；仍只接受有效 VIP 获取的无损及以上完整音频。更高音质（Hi-Res/蝰蛇母带/全无损 WAV）的后续可行性见 [音质评估报告](docs/audio-quality-assessment.md)，本版变更见 [v6.6.5 发行说明](docs/release-notes-v6.6.5.md)。
 >
-> Android 构建使用 `.github/workflows/android-release.yml`：GitHub Actions 手动触发，产物为 arm64-v8a lite **正式签名**发行包。发布签名使用私有仓库 `JunRutey/android-signing-keys` 中 `md3music` 的持久密钥，通过 `SIGNING_KEYSTORE_BASE64` / `SIGNING_STORE_PASSWORD` / `SIGNING_KEY_ALIAS` / `SIGNING_KEY_PASSWORD` 四个 Actions Secrets 注入，不提交到源码仓库。证书 SHA-256：`03:3C:57:9F:09:22:DC:C9:96:3F:76:DF:6F:1B:F1:86:DB:B7:33:23:5F:FA:D7:B6:2B:1A:00:8E:AF:F3:DD:99`。
-> Rust 库直接使用仓库内已提交的 `android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so`（由 CI 从当前源码编译后入库），发行工作流不再安装 Rust 工具链或交叉编译；仅在 Rust 源码变更时更新该预编译库。
+> GitHub Actions 工作流已精简为 4 个职责互不重叠的流程：
+> - `Android Release`（`.github/workflows/android-release.yml`）：唯一正式发版入口，支持推送 `v*` 标签（自动构建标准 / 随身听 / TV 全套 APK + Windows 便携版）或手动触发（可选 `lite` 单包或 `all` 全套、可选附带 Windows zip）。正式签名使用持久密钥（`SIGNING_KEYSTORE_BASE64` 等四个 Secrets 注入），证书 SHA-256：`03:3C:57:9F:09:22:DC:C9:96:3F:76:DF:6F:1B:F1:86:DB:B7:33:23:5F:FA:D7:B6:2B:1A:00:8E:AF:F3:DD:99`。
+> - `Debug Build & Test`（`.github/workflows/debug-build.yml`）：手动测试包构建（`debug` / `release`，`lite` / `apple-music` / `all`），只上传 Actions artifact。
+> - `Build Windows (portable zip)`（`.github/workflows/build-windows.yml`）：手动 Windows 便携版构建。
+> - `Stability Checks`（`.github/workflows/stability-checks.yml`）：推送 / PR / 手动运行的 PowerShell、Flutter 与 JVM 回归测试。
+>
+> 所有工作流的 Rust 库均通过 `.github/actions/prebuilt-kernel` 直接下载上游内核 [`JunRutey/kugou-api-core`](https://github.com/JunRutey/kugou-api-core/releases) 最新 Release 的预编译产物并校验 SHA-256（可用 `kernel_version` 输入指定 tag），不再在每个构建工作流里安装 Rust 工具链或交叉编译；仓库内 `jniLibs` 也同步入库对应版本的预编译 `.so` 供本地使用。
 
 <div align="center">
 <img src="assets/images/app_icon.webp" width="128" alt="MD3Music 应用图标" />
