@@ -218,7 +218,9 @@ jobs:
             echo "::error::APK native-code 不是仅 arm64-v8a：$actual_native"
             failed=1
           fi
-          if ! grep -A4 'io.flutter.embedding.android.EnableImpeller' "$RUNNER_TEMP/manifest.txt" | grep -Eq '0xffffffff|\(type 0x12\)0x1|"true"'; then
+          # aapt2 对布尔元数据的输出随 build-tools/Flutter 版本变化：历史版本输出
+          # (type 0x12)0xffffffff，新版本输出 android:value(...)=true；两者都表示启用。
+          if ! grep -A4 'io.flutter.embedding.android.EnableImpeller' "$RUNNER_TEMP/manifest.txt" | grep -Eq '0xffffffff|=true([[:space:]]|$)'; then
             echo "::error::APK 未启用 Impeller（EnableImpeller 元数据缺失或不是 true）"
             failed=1
           fi
