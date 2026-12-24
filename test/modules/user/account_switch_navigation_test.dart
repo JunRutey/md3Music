@@ -116,6 +116,47 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
   });
 
+  testWidgets('账号管理可手动切换到已保存的标准版身份', (tester) async {
+    kugou.accounts.add(
+      KugouAccount(
+        userid: 'standard-user',
+        nickname: '标准版账号',
+        loginTime: 1,
+        identity: KugouIdentity.standard,
+      ),
+    );
+    await pumpNestedPage(tester);
+    await openAccountSheet(tester);
+
+    await tester.tap(find.text('切换到标准版'));
+    await tester.pump();
+    expect(find.text('切换账号'), findsOneWidget);
+    await tester.tap(find.text('切换'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(kugou.lastSwitchIdentity, KugouIdentity.standard);
+    expect(toasts, contains('已切换到 标准版账号'));
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('未保存目标身份账号时可直接进入该身份的登录流程', (tester) async {
+    await pumpNestedPage(tester);
+    await openAccountSheet(tester);
+
+    await tester.tap(find.text('切换到标准版'));
+    await tester.pump();
+    expect(find.text('登录标准版账号'), findsOneWidget);
+    await tester.tap(find.text('前往登录'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('登录酷狗音乐'), findsOneWidget);
+    expect(kugou.loginIdentity, KugouIdentity.standard);
+    expect(kugou.identity, KugouIdentity.lite);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('切换等待期间手动关闭面板，完成后不误弹其他路由', (
     tester,
   ) async {
@@ -166,12 +207,13 @@ void main() {
 class _FakeKugouProvider extends KugouProvider {
   _FakeKugouProvider() : super(registerDeviceOnStart: false);
 
-  final _accounts = [
+  final accounts = [
     KugouAccount(userid: 'current', nickname: '测试用户', loginTime: 2),
     KugouAccount(userid: 'target', nickname: '目标账号', loginTime: 1),
   ];
   Future<SwitchAccountResult>? switchResult;
   int switchCalls = 0;
+  KugouIdentity? lastSwitchIdentity;
 
   @override
   bool get isLoggedIn => true;
@@ -187,7 +229,7 @@ class _FakeKugouProvider extends KugouProvider {
       const KugouUserDetail(userid: 'current', nickname: '测试用户');
 
   @override
-  List<KugouAccount> get savedAccounts => _accounts;
+  List<KugouAccount> get savedAccounts => accounts;
 
   @override
   Future<SwitchAccountResult> switchAccount(
@@ -195,6 +237,7 @@ class _FakeKugouProvider extends KugouProvider {
     KugouIdentity? identity,
   }) {
     switchCalls++;
+    lastSwitchIdentity = identity;
     return switchResult ?? Future.value(SwitchAccountResult.success);
   }
 
@@ -209,6 +252,9 @@ class _FakeKugouProvider extends KugouProvider {
 
   @override
   Future<bool> getGradeInfo() async => false;
+
+  @override
+  Future<void> generateQrCode() async {}
 
   @override
   Future<void> removeAccount(

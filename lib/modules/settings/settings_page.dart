@@ -2055,6 +2055,13 @@ class _SettingsPageState extends State<SettingsPage>
       body: _buildAiAgentSection,
     ),
     SettingsCategory(
+      title: '应用设置',
+      icon: Icons.phone_android_outlined,
+      description: '更新提醒与应用图标',
+      group: SettingsGroup.app,
+      body: _buildApplicationSettingsSection,
+    ),
+    SettingsCategory(
       title: '缓存与数据',
       icon: Icons.storage_outlined,
       description: '本地服务与数据维护',
@@ -7972,6 +7979,40 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
+  Widget _buildApplicationSettingsSection(ColorScheme colorScheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildGroupLabel('应用行为', colorScheme, first: true),
+        // search: 更新 新版本 升级 upgrade 提醒
+        AppSwitchTile(
+          title: const Text('新版本提醒'),
+          subtitle: Text(
+            Platform.isWindows
+                ? '启动时检查并展示更新说明，可下载更新包后重启安装'
+                : '启动时检查 GitHub 发布的新版本，发现后提示一次',
+          ),
+          value: _updateReminderEnabled,
+          onChanged: (value) {
+            // ignore: discarded_futures
+            _setUpdateReminderEnabled(value);
+          },
+        ),
+        if (Platform.isAndroid)
+          // search: 图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 红底 墨绿 奶油 绿色 极简 旧版
+          ListTile(
+            title: const Text('切换图标'),
+            subtitle: Text(
+              '桌面图标：${AppIconService.labelOf(_appIcon)}（点击选择，仅 Android）',
+            ),
+            leading: const Icon(Icons.apps),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _showAppIconPicker(context),
+          ),
+      ],
+    );
+  }
+
   Future<void> _showDataMigrationDialog() async {
     final confirmed = await showGlassConfirmDialog(
       context: context,
@@ -8087,32 +8128,6 @@ class _SettingsPageState extends State<SettingsPage>
           subtitle: Text(_appVersion.isEmpty ? kBuildAppVersion : _appVersion),
           leading: const Icon(Icons.info_outline),
         ),
-        // search: 更新 新版本 升级 upgrade 提醒
-        AppSwitchTile(
-          title: const Text('新版本提醒'),
-          subtitle: Text(
-            Platform.isWindows
-                ? '启动时检查并展示更新说明，可下载更新包后重启安装'
-                : '启动时检查 GitHub 发布的新版本，发现后提示一次',
-          ),
-          value: _updateReminderEnabled,
-          onChanged: (value) {
-            // ignore: discarded_futures
-            _setUpdateReminderEnabled(value);
-          },
-        ),
-        if (Platform.isAndroid) ...[
-          // search: 图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 红底 墨绿 奶油 绿色 极简 旧版
-          ListTile(
-            title: const Text('切换图标'),
-            subtitle: Text(
-              '桌面图标：${AppIconService.labelOf(_appIcon)}（点击选择，仅 Android）',
-            ),
-            leading: const Icon(Icons.apps),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _showAppIconPicker(context),
-          ),
-        ],
         // search: 更新
         ListTile(
           title: const Text('更新最新版本'),

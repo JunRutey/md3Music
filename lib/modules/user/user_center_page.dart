@@ -21,6 +21,7 @@ import '../../data/models/kugou_account.dart';
 import '../../providers/favorites_provider.dart';
 import '../../providers/kugou_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../services/kugou_api/kugou_identity.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../login/login_page.dart';
 import 'kugou_account_expired_dialog.dart';
@@ -710,6 +711,8 @@ class _UserCenterPageState extends State<UserCenterPage> {
                         ],
                       ),
                       const Gap(AppSpacing.sm),
+                      _buildIdentitySwitchEntry(context, provider),
+                      const Divider(),
                       if (accounts.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
@@ -773,6 +776,72 @@ class _UserCenterPageState extends State<UserCenterPage> {
         );
       },
     );
+  }
+
+  Widget _buildIdentitySwitchEntry(
+    BuildContext context,
+    KugouProvider provider,
+  ) {
+    final identity = provider.identity;
+    final targetIdentity = identity == KugouIdentity.lite
+        ? KugouIdentity.standard
+        : KugouIdentity.lite;
+    final subtitle = identity == KugouIdentity.lite
+        ? '切换到标准版后，可开启蝰蛇母带音源测试取流'
+        : '可开启蝰蛇母带音源并测试母带取流';
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+      leading: Icon(
+        identity.conceptOnlyEnabled
+            ? Icons.swap_horiz_rounded
+            : Icons.high_quality_outlined,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+      title: Text('当前身份：${identity.label}'),
+      subtitle: Text(subtitle),
+      trailing: TextButton(
+        onPressed: () => _switchIdentity(context, provider, targetIdentity),
+        child: Text('切换到${targetIdentity.label}'),
+      ),
+    );
+  }
+
+  Future<void> _switchIdentity(
+    BuildContext context,
+    KugouProvider provider,
+    KugouIdentity targetIdentity,
+  ) async {
+    final targetAccounts = provider.savedAccounts
+        .where((account) => account.identity == targetIdentity)
+        .toList()
+      ..sort((a, b) => b.loginTime.compareTo(a.loginTime));
+    if (targetAccounts.isNotEmpty) {
+      await _switchToAccount(context, targetAccounts.first, provider);
+      return;
+    }
+
+    final confirmed = await showGlassConfirmDialog(
+      context: context,
+      title: '登录${targetIdentity.label}账号',
+      content:
+          '两种身份的账号凭证相互独立。此设备还没有已保存的${targetIdentity.label}账号，'
+          '需要先登录；当前账号会保留，登录成功后再切换身份。',
+      confirmText: '前往登录',
+      filled: false,
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final activeIdentity = provider.identity;
+    provider.setLoginIdentity(targetIdentity);
+    await Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(builder: (_) => const LoginPage()),
+    );
+    if (context.mounted) {
+      provider.setLoginIdentity(provider.identity);
+      if (provider.identity != activeIdentity && provider.isLoggedIn) {
+        unawaited(_loadUserCenterData(provider));
+      }
+    }
   }
 
   /// 账号管理面板里的「登录设备管理」入口：仅管理当前登录账号的设备
