@@ -1,5 +1,5 @@
 // 钉住真实回归：getArtistAlbums / getArtistVideos 必须用 query key `id` 传歌手 ID。
-// Rust 侧 /artist/albums 与 /artist/videos（kugou_api_server/rust/src/modules/artist.rs）
+// Rust 侧 /artist/albums 与 /artist/videos（kugou-api-core/src/modules/artist.rs）
 // 都只读 q["id"] 作为上游 author_id，历史上客户端传 'singerid' 会让上游永远收不到歌手 ID。
 // 同时钉住 page/pagesize/sort/tag 的默认值与透传。
 import 'dart:convert';

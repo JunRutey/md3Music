@@ -8,7 +8,7 @@
 
 ### 1. Rust 音质服务内核精细化
 
-- 新增统一音质内核 `kugou_api_server/rust/src/modules/quality.rs`，`/song/url/new`、`/song/url`、`/privilege/lite` 共用同一套档位元数据与判定口径。
+- 新增统一音质内核 `kugou-api-core/src/modules/quality.rs`，`/song/url/new`、`/song/url`、`/privilege/lite` 共用同一套档位元数据与判定口径。
 - 完整覆盖九档请求：`128`、`320`、`flac`、`high`、`multitrack`、`viper_atmos`、`viper_tape`、`viper_clear`、`super`，统一别名归一化。
 - **多链接数组按 `QUALITIES` 下标对齐时，档位以下标槽位为准**，不再被码率兜底覆盖。命中请求档或沿安全阶梯回退时都如实写回槽位档名，并记录命中下标。
 - **安全回退**：常规播放请求母带不可用时按 `high → flac → 320 → 128` 向下退，不会误落到全景声、多轨等未验证特殊档；显式请求特殊档位时先尝试自身，再只回常规阶梯。

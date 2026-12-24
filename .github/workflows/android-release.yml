@@ -104,12 +104,17 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: rust-android-arm64-${{ hashFiles('kugou_api_server/rust/Cargo.lock') }}
+          key: rust-android-arm64-${{ hashFiles('kugou_api_server/host/Cargo.lock') }}
           restore-keys: |
             rust-android-arm64-
 
+      - name: Checkout kernel repository (kugou-api-core)
+        working-directory: ${{ github.workspace }}
+        # 固定到与本仓库 Dart 适配对应的内核版本（v0.3.0：lite/standard 双身份）。
+        run: git clone --depth 1 --branch v0.3.0 "https://github.com/JunRutey/kugou-api-core.git" ../kugou-api-core
+
       - name: Build Rust Android server (arm64-v8a)
-        working-directory: kugou_api_server/rust
+        working-directory: kugou_api_server/host
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"

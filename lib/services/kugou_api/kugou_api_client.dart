@@ -13,6 +13,7 @@ import '../../data/models/mv_models.dart';
 import '../../data/models/song.dart';
 import 'kugou_endpoints.dart';
 import 'kugou_download_quality.dart';
+import 'kugou_identity.dart';
 import 'kugou_models.dart';
 import 'lyric_candidate.dart';
 import 'lyric_lookup_result.dart';
@@ -39,8 +40,12 @@ enum _LyricApiFailure { transient, invalidData }
 ///
 /// 惰性翻译回退要用**同一套条件**再查一次候选列表（hash 优先、歌曲名兜底），
 /// 抽成记录类型避免到处传一串可选参数。
-typedef LyricLookupSeed =
-    ({String hash, String songName, int? durationMs, String? albumAudioId});
+typedef LyricLookupSeed = ({
+  String hash,
+  String songName,
+  int? durationMs,
+  String? albumAudioId,
+});
 
 /// 播放URL请求失败在本地API边界上的可恢复分类。
 enum PlaybackUrlLocalFailure { serverBusy, serverUnavailable }
@@ -131,12 +136,59 @@ class KugouApiClient {
   String? _vipToken;
   String? _t1;
   String? _dfid;
+  KugouIdentity _identity = KugouIdentity.lite;
   bool _isInitialized = false;
   Completer<void>? _initCompleter;
 
   // ==================== 多账号管理 ====================
   /// 账号列表持久化键：JSON 序列化的 [KugouAccount] 数组。
   static const String _kAccountsKey = 'kugou_accounts';
+  static const String _kCurrentIdentityKey = 'kugou_current_identity';
+
+  /// 当前生效的账号身份（决定后续所有请求的 X-Kugou-Platform 与签名体系）。
+  KugouIdentity get identity => _identity;
+
+  /// 当前身份是否允许概念版专属能力（标准版为 false）。
+  bool get supportsConceptOnly => _identity.conceptOnlyEnabled;
+
+  /// 凭证在加密存储中的键。
+  ///
+  /// lite 继续沿用历史键名，保证升级后老用户凭证可直接读回；standard 使用
+  /// 带 `kugou_standard_` 前缀的独立命名空间，两套身份的同 userid 账号互不覆盖。
+  static String _secretKey(KugouIdentity identity, String kind, String userid) {
+    return identity == KugouIdentity.lite
+        ? 'kugou_${kind}_$userid'
+        : 'kugou_${identity.id}_${kind}_$userid';
+  }
+
+  /// userid 在 SharedPreferences 中的定位键（同样按身份隔离）。
+  static String _useridKey(KugouIdentity identity, String userid) {
+    return identity == KugouIdentity.lite
+        ? 'kugou_userid_$userid'
+        : 'kugou_${identity.id}_userid_$userid';
+  }
+
+  /// 在账号列表中查找指定身份与 userid 的条目。
+  int _accountIndexOf(String userid, KugouIdentity identity) {
+    return _accounts.indexWhere(
+      (a) => a.userid == userid && a.identity == identity,
+    );
+  }
+
+  /// 未显式指定身份时解析账号所属身份。
+  ///
+  /// 旧调用方只传 userid：当前账号优先；否则若该 userid 只有一条账号记录，
+  /// 用它的身份；完全没有记录时保持历史默认 lite。
+  KugouIdentity _resolveAccountIdentity(
+    String userid,
+    KugouIdentity? identity,
+  ) {
+    if (identity != null) return identity;
+    if (_userid == userid) return _identity;
+    final matches = _accounts.where((a) => a.userid == userid).toList();
+    if (matches.length == 1) return matches.first.identity;
+    return KugouIdentity.lite;
+  }
 
   /// 等待 `_initFromStorage` 完成。
   ///
@@ -171,9 +223,7 @@ class KugouApiClient {
       _serverLifecycle.markReady(generation ?? _serverLifecycle.generation);
 
   static void markServerStartFailed([int? generation]) =>
-      _serverLifecycle.markFailed(
-        generation ?? _serverLifecycle.generation,
-      );
+      _serverLifecycle.markFailed(generation ?? _serverLifecycle.generation);
 
   static int markServerStopping() => _serverLifecycle.beginStop();
 
@@ -226,16 +276,34 @@ class KugouApiClient {
     // 登录等全部请求统一走本地 API 服务器（Rust），不再依赖第三方云端
     options.baseUrl = KugouEndpoints.baseUrl;
 
+    // 身份选择：单次调用可通过 extra['identity'] 指定（登录流程用），否则用
+    // 当前生效身份。必须显式下发请求头：内核不会依赖 Dio/系统 cookie jar
+    // 保存 Set-Cookie，不带头会静默落回 lite，导致标准版凭证取流签名错乱。
+    final requestedIdentity = options.extra['identity'];
+    final requestIdentity = requestedIdentity is KugouIdentity
+        ? requestedIdentity
+        : _identity;
+    options.headers['X-Kugou-Platform'] = requestIdentity.id;
+
     // 关键修复：每次请求前验证用户身份
     // /images 接口不需要登录态，带 token 会导致上游返回不同响应（缺少 imgs 字段）
     final skipAuth = options.path.contains('/images');
-    if (_token != null && _userid != null && !skipAuth) {
+    // 只有「请求身份 == 当前活跃身份」时才注入凭证。典型场景：当前登录着 lite
+    // 账号，又选择用 standard 身份登录/注册新账号，此时绝不能把 lite token 带上。
+    final useActiveCredentials = requestIdentity == _identity;
+    if (useActiveCredentials &&
+        _token != null &&
+        _userid != null &&
+        !skipAuth) {
       // 把 vip_token 一并写入 Authorization，服务端的 cookieToJson
       // 会按 ; 切成 cookie 对象，song_url_new 等模块可直接读取。
       final authParts = <String>['token=$_token', 'userid=$_userid'];
       if (_vipToken != null && _vipToken!.isNotEmpty) {
         authParts.add('vip_token=$_vipToken');
       }
+      // 同时在 Authorization 的 cookie 串里带身份标记，方便仅解析 cookie 的
+      // 上游兼容实现（如独立部署的内核）也能解析到同一身份；请求头优先级更高。
+      authParts.add('KUGOU_API_PLATFORM=${_identity.id}');
       // t1 是酷狗登录会话的设备指纹链；续期 /login/token 时若携带上一次
       // 下发的 t1，上游才能把这次续期认作同一设备的合法会话。
       if (_t1 != null && _t1!.isNotEmpty) {
@@ -248,7 +316,7 @@ class KugouApiClient {
       options.headers['x-apicache-bypass'] = '1';
       options.headers['Cache-Control'] = 'no-cache';
     } else {
-      // 未登录或 /images 路径，清除 Authorization 头
+      // 未登录、/images 路径，或本次请求面向另一身份，清除 Authorization 头
       options.headers.remove('Authorization');
     }
 
@@ -294,6 +362,7 @@ class KugouApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
     bool noCache = false,
+    KugouIdentity? identity,
     CancelToken? cancelToken,
     void Function(_LyricApiFailure failure)? onLyricFailure,
     void Function(PlaybackUrlLocalFailure failure)? onPlaybackLocalFailure,
@@ -302,7 +371,12 @@ class KugouApiClient {
       final response = await _dio.get(
         path,
         queryParameters: queryParameters,
-        options: Options(extra: {'noCache': noCache}),
+        options: Options(
+          extra: {
+            'noCache': noCache,
+            if (identity != null) 'identity': identity,
+          },
+        ),
         cancelToken: cancelToken,
       );
       if (response.statusCode == 200) {
@@ -387,6 +461,7 @@ class KugouApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
     bool noCache = false,
+    KugouIdentity? identity,
     List<String>? collectSetCookies,
   }) async {
     try {
@@ -394,7 +469,10 @@ class KugouApiClient {
         path,
         queryParameters: queryParameters,
         options: Options(
-          extra: {'noCache': noCache},
+          extra: {
+            'noCache': noCache,
+            if (identity != null) 'identity': identity,
+          },
           validateStatus: (_) => true,
         ),
       );
@@ -429,13 +507,19 @@ class KugouApiClient {
     Map<String, dynamic>? data,
     Map<String, dynamic>? queryParameters,
     bool noCache = false,
+    KugouIdentity? identity,
   }) async {
     try {
       final response = await _dio.post(
         path,
         data: data,
         queryParameters: queryParameters,
-        options: Options(extra: {'noCache': noCache}),
+        options: Options(
+          extra: {
+            'noCache': noCache,
+            if (identity != null) 'identity': identity,
+          },
+        ),
       );
       if (response.statusCode == 200) {
         if (response.data is Map<String, dynamic>) {
@@ -511,13 +595,19 @@ class KugouApiClient {
       }
       final headers = <String, String>{
         'Content-Type': 'application/octet-stream',
+        // 手工 http 请求不经过 Dio 拦截器，必须自行带身份头与凭证。
+        'X-Kugou-Platform': _identity.id,
         // 二进制 POST 一律绕过本地 apicache：缓存键只含 URL query（不含 body），
         // 云盘上传等同参数不同文件的请求 120s 内会串台返回旧结果。
         'x-apicache-bypass': '1',
       };
       // 添加认证信息（与 Dio 请求一致）
       if (_token != null && _userid != null) {
-        final cookieParts = <String>['token=$_token', 'userid=$_userid'];
+        final cookieParts = <String>[
+          'token=$_token',
+          'userid=$_userid',
+          'KUGOU_API_PLATFORM=${_identity.id}',
+        ];
         if (_dfid != null) cookieParts.add('dfid=$_dfid');
         headers['cookie'] = cookieParts.join(';');
         headers['Authorization'] = cookieParts.join(';');
@@ -557,42 +647,48 @@ class KugouApiClient {
         ..clear()
         ..addAll(KugouAccount.decodeList(prefs.getString(_kAccountsKey)));
 
+      // 当前生效身份：v0.3.0 之前没有该键，按历史行为视为概念版 lite。
+      _identity = KugouIdentity.parseOrDefault(
+        prefs.getString(_kCurrentIdentityKey),
+      );
+
       // 先读取当前登录的用户ID
       final currentUserid = prefs.getString('kugou_current_userid');
 
       if (currentUserid != null && currentUserid.isNotEmpty) {
-        final userIdKey = 'kugou_userid_$currentUserid';
+        final activeIdentity = _identity;
+        final userIdKey = _useridKey(activeIdentity, currentUserid);
+        final tokenKey = _secretKey(activeIdentity, 'token', currentUserid);
+        final vipKey = _secretKey(activeIdentity, 'vip_token', currentUserid);
+        final t1Key = _secretKey(activeIdentity, 't1', currentUserid);
 
         // token/vip_token 从加密存储读取；userid 仍用 prefs（非机密、用于定位账号）
-        _token = await secure.read(key: 'kugou_token_$currentUserid');
+        _token = await secure.read(key: tokenKey);
         _userid = prefs.getString(userIdKey);
-        _vipToken = await secure.read(key: 'kugou_vip_token_$currentUserid');
-        _t1 = await secure.read(key: 'kugou_t1_$currentUserid');
+        _vipToken = await secure.read(key: vipKey);
+        _t1 = await secure.read(key: t1Key);
 
-        // 兼容旧版本明文存储：加密存储无值但存在明文 token → 迁移并删除明文
-        final legacyToken = prefs.getString('kugou_token_$currentUserid');
-        if (_token == null && legacyToken != null) {
-          _token = legacyToken;
-          await secure.write(
-            key: 'kugou_token_$currentUserid',
-            value: legacyToken,
-          );
-          await prefs.remove('kugou_token_$currentUserid');
-        }
-        final legacyVip = prefs.getString('kugou_vip_token_$currentUserid');
-        if (_vipToken == null && legacyVip != null) {
-          _vipToken = legacyVip;
-          await secure.write(
-            key: 'kugou_vip_token_$currentUserid',
-            value: legacyVip,
-          );
-          await prefs.remove('kugou_vip_token_$currentUserid');
-        }
-        final legacyT1 = prefs.getString('kugou_t1_$currentUserid');
-        if (_t1 == null && legacyT1 != null) {
-          _t1 = legacyT1;
-          await secure.write(key: 'kugou_t1_$currentUserid', value: legacyT1);
-          await prefs.remove('kugou_t1_$currentUserid');
+        // 兼容旧版本明文存储（仅 lite 历史存在明文键）：加密存储无值但存在明文
+        // token → 迁移并删除明文。
+        if (activeIdentity == KugouIdentity.lite) {
+          final legacyToken = prefs.getString('kugou_token_$currentUserid');
+          if (_token == null && legacyToken != null) {
+            _token = legacyToken;
+            await secure.write(key: tokenKey, value: legacyToken);
+            await prefs.remove('kugou_token_$currentUserid');
+          }
+          final legacyVip = prefs.getString('kugou_vip_token_$currentUserid');
+          if (_vipToken == null && legacyVip != null) {
+            _vipToken = legacyVip;
+            await secure.write(key: vipKey, value: legacyVip);
+            await prefs.remove('kugou_vip_token_$currentUserid');
+          }
+          final legacyT1 = prefs.getString('kugou_t1_$currentUserid');
+          if (_t1 == null && legacyT1 != null) {
+            _t1 = legacyT1;
+            await secure.write(key: t1Key, value: legacyT1);
+            await prefs.remove('kugou_t1_$currentUserid');
+          }
         }
 
         if (_token != null && _userid != null) {
@@ -603,8 +699,13 @@ class KugouApiClient {
           _userid = null;
           _vipToken = null;
           _t1 = null;
+          _identity = KugouIdentity.lite;
+          await prefs.remove('kugou_current_userid');
+          await prefs.remove(_kCurrentIdentityKey);
         }
       } else {
+        // 没有当前账号：回到默认身份，并兼容旧版本全局明文键的迁移。
+        _identity = KugouIdentity.lite;
         // 兼容旧版本：读取全局明文键，并迁移到按 userid 隔离的加密存储
         _token = prefs.getString('kugou_token');
         _userid = prefs.getString('kugou_userid');
@@ -622,6 +723,7 @@ class KugouApiClient {
           }
           await prefs.setString('kugou_userid_$uid', uid);
           await prefs.setString('kugou_current_userid', uid);
+          await prefs.setString(_kCurrentIdentityKey, KugouIdentity.lite.id);
           // 删除全局明文凭证（保留 kugou_dfid，非机密且下方还需读取）
           await prefs.remove('kugou_token');
           await prefs.remove('kugou_userid');
@@ -640,6 +742,7 @@ class KugouApiClient {
             KugouAccount(
               userid: _userid!,
               loginTime: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              identity: KugouIdentity.lite,
             ),
           );
           await prefs.setString(
@@ -663,28 +766,37 @@ class KugouApiClient {
     String userid, {
     String? vipToken,
     String? t1,
+    KugouIdentity? identity,
   }) async {
-    // 多账号：登录新账号时**不再**清除其他账号的凭证，
-    // 只把该账号写入按 userid 隔离的键，并维护账号列表与当前账号。
+    // 多账号：登录新账号时**不再**清除其他账号的凭证。账号以
+    // (identity, userid) 唯一标识：lite 沿用历史键名，standard 写入自己的
+    // 独立命名空间，两套身份的 token/vip_token/t1 永不混用。
 
     // 等待 _initFromStorage 完成，避免其旧版分支覆盖本方法刚写入的内存凭证
     await _ensureInitialized();
+
+    final targetIdentity = identity ?? _identity;
+    final tokenKey = _secretKey(targetIdentity, 'token', userid);
+    final vipKey = _secretKey(targetIdentity, 'vip_token', userid);
+    final t1Key = _secretKey(targetIdentity, 't1', userid);
+    final userIdKey = _useridKey(targetIdentity, userid);
 
     try {
       final prefs = await SharedPreferences.getInstance();
       // 敏感凭证（token/vip_token）写入加密存储（Keystore），
       // userid/账号列表等非机密数据仍用 prefs（用于定位与展示）
       const secure = FlutterSecureStorage();
+      final isActiveTarget = _identity == targetIdentity && _userid == userid;
       // 部分登录/刷新响应只带 token/userid，不带 vip_token。若该账号之前
       // 已存过 vip_token，不能因为这次响应缺字段就把有效凭证删掉。
       var effectiveVipToken = (vipToken != null && vipToken.isNotEmpty)
           ? vipToken
           : null;
       if (effectiveVipToken == null) {
-        if (_userid == userid && _vipToken != null && _vipToken!.isNotEmpty) {
+        if (isActiveTarget && _vipToken != null && _vipToken!.isNotEmpty) {
           effectiveVipToken = _vipToken;
         } else {
-          final previous = await secure.read(key: 'kugou_vip_token_$userid');
+          final previous = await secure.read(key: vipKey);
           if (previous != null && previous.isNotEmpty) {
             effectiveVipToken = previous;
           }
@@ -693,59 +805,68 @@ class KugouApiClient {
       // 登录续期会滚动更新 t1：本次响应没带就保留该账号原有的 t1。
       var effectiveT1 = (t1 != null && t1.isNotEmpty) ? t1 : null;
       if (effectiveT1 == null) {
-        if (_userid == userid && _t1 != null && _t1!.isNotEmpty) {
+        if (isActiveTarget && _t1 != null && _t1!.isNotEmpty) {
           effectiveT1 = _t1;
         } else {
-          final previous = await secure.read(key: 'kugou_t1_$userid');
+          final previous = await secure.read(key: t1Key);
           if (previous != null && previous.isNotEmpty) {
             effectiveT1 = previous;
           }
         }
       }
 
-      // 仅清除旧版本全局键（一次性迁移清理，不碰其他账号的按用户键）
+      // 仅清除旧版本全局键（一次性迁移清理，不碰其他账号的按用户键）。
+      // 这些明文全局键只可能属于历史 lite 会话。
       await prefs.remove('kugou_token');
       await prefs.remove('kugou_userid');
       await prefs.remove('kugou_vip_token');
       await prefs.remove('kugou_t1');
       await prefs.remove('kugou_dfid');
 
-      // 使用带用户ID的键名存储（防止多用户冲突）
-      final userIdKey = 'kugou_userid_$userid';
       final currentUserKey = 'kugou_current_userid';
 
       // token / vip_token → 加密存储；vipToken 为空时清除旧值
-      await secure.write(key: 'kugou_token_$userid', value: token);
+      await secure.write(key: tokenKey, value: token);
       if (effectiveVipToken != null) {
-        await secure.write(key: 'kugou_vip_token_$userid', value: effectiveVipToken);
+        await secure.write(key: vipKey, value: effectiveVipToken);
       } else {
-        await secure.delete(key: 'kugou_vip_token_$userid');
+        await secure.delete(key: vipKey);
       }
       if (effectiveT1 != null) {
-        await secure.write(key: 'kugou_t1_$userid', value: effectiveT1);
+        await secure.write(key: t1Key, value: effectiveT1);
       } else {
-        await secure.delete(key: 'kugou_t1_$userid');
+        await secure.delete(key: t1Key);
       }
-      // 清除该账号历史明文 token（旧版本迁移遗留）
-      await prefs.remove('kugou_token_$userid');
-      await prefs.remove('kugou_vip_token_$userid');
-      await prefs.remove('kugou_t1_$userid');
+      // 清除该账号历史明文 token（旧版本迁移遗留，仅 lite 存在）
+      if (targetIdentity == KugouIdentity.lite) {
+        await prefs.remove('kugou_token_$userid');
+        await prefs.remove('kugou_vip_token_$userid');
+        await prefs.remove('kugou_t1_$userid');
+      }
 
       await prefs.setString(userIdKey, userid);
 
-      // 记录当前登录的用户ID
+      // 记录当前登录的用户ID与身份标签
       await prefs.setString(currentUserKey, userid);
+      await prefs.setString(_kCurrentIdentityKey, targetIdentity.id);
 
-      // 维护账号列表：已存在则更新登录时间并清除过期标记，否则新增条目
+      // 维护账号列表：同 (userid, identity) 已存在则更新登录时间并清除过期标记，
+      // 否则新增条目；不同身份的同一 userid 是独立账号条目。
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final idx = _accounts.indexWhere((a) => a.userid == userid);
+      final idx = _accountIndexOf(userid, targetIdentity);
       if (idx >= 0) {
         _accounts[idx] = _accounts[idx].copyWith(
           loginTime: now,
           expired: false,
         );
       } else {
-        _accounts.add(KugouAccount(userid: userid, loginTime: now));
+        _accounts.add(
+          KugouAccount(
+            userid: userid,
+            loginTime: now,
+            identity: targetIdentity,
+          ),
+        );
       }
       await prefs.setString(_kAccountsKey, KugouAccount.encodeList(_accounts));
       // 持久化成功才公布登录状态，避免本次成功、重启却丢失凭证。
@@ -753,32 +874,43 @@ class KugouApiClient {
       _userid = userid;
       _vipToken = effectiveVipToken;
       _t1 = effectiveT1;
+      _identity = targetIdentity;
     } catch (e) {
       debugPrint('❌ [Auth] 保存登录状态失败: $e');
       throw StateError('登录凭证保存失败，请重试');
     }
   }
 
-  /// 切换到指定账号（读取其按 userid 隔离的凭证写入内存 + 更新当前账号）。
+  /// 切换到指定账号（读取其按 (identity, userid) 隔离的凭证写入内存 + 更新当前账号）。
   /// 返回是否切换成功（凭证不完整时返回 false）。
-  Future<bool> switchToUser(String userid) async {
+  ///
+  /// [identity] 省略时按旧调用方语义自动解析：当前账号优先，其次该 userid
+  /// 唯一对应的账号身份，最后回退历史默认 lite。
+  Future<bool> switchToUser(String userid, {KugouIdentity? identity}) async {
     await _ensureInitialized();
     try {
       final prefs = await SharedPreferences.getInstance();
       // 凭证从加密存储读取
       const secure = FlutterSecureStorage();
-      final userIdKey = 'kugou_userid_$userid';
+      final targetIdentity = _resolveAccountIdentity(userid, identity);
+      final userIdKey = _useridKey(targetIdentity, userid);
 
-      final token = await secure.read(key: 'kugou_token_$userid');
+      final token = await secure.read(
+        key: _secretKey(targetIdentity, 'token', userid),
+      );
       final uid = prefs.getString(userIdKey);
       if (token == null || uid == null || uid.isEmpty) return false;
 
       _token = token;
       _userid = uid;
-      _vipToken = await secure.read(key: 'kugou_vip_token_$userid');
-      _t1 = await secure.read(key: 'kugou_t1_$userid');
+      _vipToken = await secure.read(
+        key: _secretKey(targetIdentity, 'vip_token', userid),
+      );
+      _t1 = await secure.read(key: _secretKey(targetIdentity, 't1', userid));
+      _identity = targetIdentity;
 
       await prefs.setString('kugou_current_userid', uid);
+      await prefs.setString(_kCurrentIdentityKey, targetIdentity.id);
       return true;
     } catch (e) {
       debugPrint('❌ [Auth] 切换账号失败: $e');
@@ -789,10 +921,14 @@ class KugouApiClient {
   /// 标记账号登录态已过期（切换时校验 token 失败）。
   /// 过期账号在账号管理列表显示「登录已过期」，重新登录成功后由
   /// [setLoginCookies] 清除该标记。
-  Future<void> markAccountExpired(String userid) async {
+  Future<void> markAccountExpired(
+    String userid, {
+    KugouIdentity? identity,
+  }) async {
     if (userid.isEmpty) return;
     await _ensureInitialized();
-    final idx = _accounts.indexWhere((a) => a.userid == userid);
+    final targetIdentity = _resolveAccountIdentity(userid, identity);
+    final idx = _accountIndexOf(userid, targetIdentity);
     if (idx < 0) return;
     if (_accounts[idx].expired) return;
     _accounts[idx] = _accounts[idx].copyWith(expired: true);
@@ -809,10 +945,12 @@ class KugouApiClient {
     String userid, {
     String? nickname,
     String? avatar,
+    KugouIdentity? identity,
   }) async {
     if (userid.isEmpty) return;
     await _ensureInitialized();
-    final idx = _accounts.indexWhere((a) => a.userid == userid);
+    final targetIdentity = _resolveAccountIdentity(userid, identity);
+    final idx = _accountIndexOf(userid, targetIdentity);
     if (idx < 0) return;
     final current = _accounts[idx];
     if ((nickname == null || nickname == current.nickname) &&
@@ -828,31 +966,38 @@ class KugouApiClient {
     }
   }
 
-  /// 删除指定账号：移除其按 userid 隔离的凭证与账号列表条目。
-  /// 若删除的是当前账号，同时清空内存凭证与 `kugou_current_userid`。
-  Future<void> removeAccount(String userid) async {
+  /// 删除指定账号：移除其按 (identity, userid) 隔离的凭证与账号列表条目。
+  /// 若删除的是当前生效的账号，同时清空内存凭证、当前账号与当前身份。
+  Future<void> removeAccount(String userid, {KugouIdentity? identity}) async {
     await _ensureInitialized();
     try {
       final prefs = await SharedPreferences.getInstance();
       const secure = FlutterSecureStorage();
+      final targetIdentity = _resolveAccountIdentity(userid, identity);
       // 清除加密存储中的凭证 + prefs 中的 userid 定位键与明文遗留
-      await secure.delete(key: 'kugou_token_$userid');
-      await secure.delete(key: 'kugou_vip_token_$userid');
-      await secure.delete(key: 'kugou_t1_$userid');
-      await prefs.remove('kugou_token_$userid');
-      await prefs.remove('kugou_userid_$userid');
-      await prefs.remove('kugou_vip_token_$userid');
-      await prefs.remove('kugou_t1_$userid');
+      await secure.delete(key: _secretKey(targetIdentity, 'token', userid));
+      await secure.delete(key: _secretKey(targetIdentity, 'vip_token', userid));
+      await secure.delete(key: _secretKey(targetIdentity, 't1', userid));
+      if (targetIdentity == KugouIdentity.lite) {
+        await prefs.remove('kugou_token_$userid');
+        await prefs.remove('kugou_vip_token_$userid');
+        await prefs.remove('kugou_t1_$userid');
+      }
+      await prefs.remove(_useridKey(targetIdentity, userid));
 
-      _accounts.removeWhere((a) => a.userid == userid);
+      _accounts.removeWhere(
+        (a) => a.userid == userid && a.identity == targetIdentity,
+      );
       await prefs.setString(_kAccountsKey, KugouAccount.encodeList(_accounts));
 
-      if (_userid == userid) {
+      if (_userid == userid && _identity == targetIdentity) {
         _token = null;
         _userid = null;
         _vipToken = null;
         _t1 = null;
+        _identity = KugouIdentity.lite;
         await prefs.remove('kugou_current_userid');
+        await prefs.remove(_kCurrentIdentityKey);
       }
     } catch (e) {
       debugPrint('❌ [Auth] 删除账号失败: $e');
@@ -864,12 +1009,14 @@ class KugouApiClient {
     // 先 ensure）——init 读回 Keystore 在途时，同步清空会被续延的 init 覆写。
     await _ensureInitialized();
     final oldUserid = _userid;
+    final oldIdentity = _identity;
 
     _token = null;
     _userid = null;
     _vipToken = null;
     _t1 = null;
     _dfid = null;
+    _identity = KugouIdentity.lite;
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -877,13 +1024,17 @@ class KugouApiClient {
 
       // 清除当前用户的加密凭证 + prefs 定位键（加密存储无旧全局键，无需清除）
       if (oldUserid != null) {
-        await secure.delete(key: 'kugou_token_$oldUserid');
-        await secure.delete(key: 'kugou_vip_token_$oldUserid');
-        await secure.delete(key: 'kugou_t1_$oldUserid');
-        await prefs.remove('kugou_token_$oldUserid');
-        await prefs.remove('kugou_userid_$oldUserid');
-        await prefs.remove('kugou_vip_token_$oldUserid');
-        await prefs.remove('kugou_t1_$oldUserid');
+        await secure.delete(key: _secretKey(oldIdentity, 'token', oldUserid));
+        await secure.delete(
+          key: _secretKey(oldIdentity, 'vip_token', oldUserid),
+        );
+        await secure.delete(key: _secretKey(oldIdentity, 't1', oldUserid));
+        await prefs.remove(_useridKey(oldIdentity, oldUserid));
+        if (oldIdentity == KugouIdentity.lite) {
+          await prefs.remove('kugou_token_$oldUserid');
+          await prefs.remove('kugou_vip_token_$oldUserid');
+          await prefs.remove('kugou_t1_$oldUserid');
+        }
       }
 
       // 清除全局键（兼容旧版本，新版本加密存储无这些键）
@@ -893,6 +1044,7 @@ class KugouApiClient {
       await prefs.remove('kugou_t1');
       await prefs.remove('kugou_dfid');
       await prefs.remove('kugou_current_userid');
+      await prefs.remove(_kCurrentIdentityKey);
 
       // 多账号：全清时同时清空账号列表
       _accounts.clear();
@@ -2077,6 +2229,7 @@ class KugouApiClient {
         final partial = mergeLyricResponses(availableLrc, availableKrc);
         if (_hasLyricText(partial)) onProgress?.call(partial!);
       }
+
       // 并发双请求：Future.wait 同时发起，每个请求独立 try/catch 防止单点失败
       final results = await Future.wait([
         _fetchLyricContent(
@@ -2110,8 +2263,7 @@ class KugouApiClient {
       final validMerged = merged!;
       // 主候选无翻译（官方推荐可能只有罗马音，翻译是独立 id）→ 从其他候选回退补翻译
       final trans = validMerged.translatedContent;
-      if ((trans == null || trans.trim().isEmpty) &&
-          translationSeed != null) {
+      if ((trans == null || trans.trim().isEmpty) && translationSeed != null) {
         final fallback = await _resolveTranslationFallback(
           seed: translationSeed,
           primary: candidate,
@@ -2277,7 +2429,10 @@ class KugouApiClient {
       man: true,
     );
     if (candidates.length < 2) {
-      return _rememberTranslationProbe(primary.id, (translation: null, roma: null));
+      return _rememberTranslationProbe(primary.id, (
+        translation: null,
+        roma: null,
+      ));
     }
 
     final seen = <String>{primary.id};
@@ -2306,7 +2461,10 @@ class KugouApiClient {
         // 单个候选失败不影响继续扫描其他候选
       }
     }
-    return _rememberTranslationProbe(primary.id, (translation: null, roma: null));
+    return _rememberTranslationProbe(primary.id, (
+      translation: null,
+      roma: null,
+    ));
   }
 
   /// 翻译探测结果的小容量缓存（键 = 主候选 id，上限 32 条）。
@@ -3880,9 +4038,7 @@ class KugouApiClient {
         )
         .toList();
     if (eligible.isEmpty) return null;
-    eligible.sort(
-      (a, b) => (b.recommend ? 1 : 0) - (a.recommend ? 1 : 0),
-    );
+    eligible.sort((a, b) => (b.recommend ? 1 : 0) - (a.recommend ? 1 : 0));
     return eligible.first;
   }
 
@@ -3918,7 +4074,8 @@ class KugouApiClient {
     if (data is! Map) return const [];
     final map = data.cast<String, dynamic>();
     final entry =
-        map[hash.toLowerCase()] ?? (map.values.isNotEmpty ? map.values.first : null);
+        map[hash.toLowerCase()] ??
+        (map.values.isNotEmpty ? map.values.first : null);
     if (entry is! Map) return const [];
     final record = entry.cast<String, dynamic>();
     final urls = <String>[];
@@ -4129,6 +4286,7 @@ class KugouApiClient {
     String mobile,
     String code, {
     String? userid,
+    KugouIdentity? identity,
   }) async {
     final params = <String, dynamic>{'mobile': mobile, 'code': code};
     if (userid != null) params['userid'] = userid;
@@ -4139,6 +4297,7 @@ class KugouApiClient {
       KugouEndpoints.loginCellphone,
       queryParameters: params,
       collectSetCookies: setCookies,
+      identity: identity,
     );
     if (result == null) return null;
     return _mergeT1FromCookies(result, setCookies);
@@ -4146,20 +4305,23 @@ class KugouApiClient {
 
   Future<Map<String, dynamic>?> loginByUsername(
     String username,
-    String password,
-  ) async {
+    String password, {
+    KugouIdentity? identity,
+  }) async {
     return await _get(
       KugouEndpoints.login,
       queryParameters: {'username': username, 'password': password},
+      identity: identity,
     );
   }
 
-  Future<KugouQrKey?> getLoginQrKey() async {
+  Future<KugouQrKey?> getLoginQrKey({KugouIdentity? identity}) async {
     final json = await _get(
       KugouEndpoints.loginQrKey,
       queryParameters: {
         'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
       },
+      identity: identity,
     );
     if (json == null) return null;
     try {
@@ -4170,7 +4332,10 @@ class KugouApiClient {
     }
   }
 
-  Future<KugouQrCreate?> createLoginQr(String key) async {
+  Future<KugouQrCreate?> createLoginQr(
+    String key, {
+    KugouIdentity? identity,
+  }) async {
     final json = await _get(
       KugouEndpoints.loginQrCreate,
       queryParameters: {
@@ -4178,6 +4343,7 @@ class KugouApiClient {
         'qrimg': 'true',
         'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
       },
+      identity: identity,
     );
     if (json == null) return null;
     try {
@@ -4188,7 +4354,10 @@ class KugouApiClient {
     }
   }
 
-  Future<KugouQrCheck?> checkLoginQr(String key) async {
+  Future<KugouQrCheck?> checkLoginQr(
+    String key, {
+    KugouIdentity? identity,
+  }) async {
     final setCookies = <String>[];
     final json = await _getAllowNonOk(
       KugouEndpoints.loginQrCheck,
@@ -4197,6 +4366,7 @@ class KugouApiClient {
         'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
       },
       collectSetCookies: setCookies,
+      identity: identity,
     );
     if (json == null) return null;
     try {
@@ -4210,6 +4380,7 @@ class KugouApiClient {
     String? token,
     String? userid,
     List<String>? collectSetCookies,
+    KugouIdentity? identity,
   }) async {
     final params = <String, dynamic>{};
     if (token != null) params['token'] = token;
@@ -4221,63 +4392,37 @@ class KugouApiClient {
       queryParameters: params,
       noCache: true,
       collectSetCookies: collectSetCookies,
+      identity: identity,
     );
   }
 
   // 发送手机验证码
-  Future<Map<String, dynamic>?> sendLoginCaptcha(String mobile) async {
+  Future<Map<String, dynamic>?> sendLoginCaptcha(
+    String mobile, {
+    KugouIdentity? identity,
+  }) async {
     return await _get(
       KugouEndpoints.captchaSent,
       queryParameters: {'mobile': mobile},
+      identity: identity,
     );
   }
 
-  // 开放平台登录 (微信 code 换取酷狗 token)
-  Future<Map<String, dynamic>?> loginByOpenplat(String code) async {
-    return await _get(
-      KugouEndpoints.loginOpenplat,
-      queryParameters: {'code': code},
-    );
-  }
-
-  // 微信扫码 - 生成 uuid + 二维码
-  Future<Map<String, dynamic>?> createLoginWx() async {
-    return await _getAllowNonOk(KugouEndpoints.loginWxCreate, noCache: true);
-  }
-
-  // 微信扫码 - 轮询状态
-  // noCache：Rust 侧对 /login/wx/check 已强制 bypass，这里再带一次避免任何
-  // 中间层（apicache 之外的代理/缓存）复用旧状态；timestamp 防上游缓存。
-  Future<Map<String, dynamic>?> checkLoginWx(String uuid) async {
-    if (uuid.isEmpty) return null;
-    return await _getAllowNonOk(
-      KugouEndpoints.loginWxCheck,
-      queryParameters: {
-        'uuid': uuid,
-        'timestamp': DateTime.now().millisecondsSinceEpoch,
-      },
+  /// 查询内核当前请求解析到的身份与能力边界（`GET /identity`）。
+  ///
+  /// [identity] 省略时探测当前生效身份；显式传入可验证切换前的目标身份。
+  Future<KugouIdentityInfo?> getIdentityInfo({KugouIdentity? identity}) async {
+    final json = await _getAllowNonOk(
+      KugouEndpoints.identity,
+      identity: identity,
       noCache: true,
     );
-  }
-
-  // QQ 扫码 - 生成二维码 + 会话（qrsig / ptqrtoken / pt_login_sig / ...）
-  Future<Map<String, dynamic>?> createLoginQqQr() async {
-    return await _getAllowNonOk(KugouEndpoints.loginQqQrCreate, noCache: true);
-  }
-
-  // QQ 扫码 - 轮询状态。会话字段必须原样回传（缺一上游即回参数错误）。
-  Future<Map<String, dynamic>?> checkLoginQqQr(
-    Map<String, dynamic> session,
-  ) async {
-    if (session.isEmpty) return null;
-    return await _getAllowNonOk(
-      KugouEndpoints.loginQqQrCheck,
-      queryParameters: {
-        ...session,
-        'timestamp': DateTime.now().millisecondsSinceEpoch,
-      },
-      noCache: true,
-    );
+    if (json == null) return null;
+    try {
+      return KugouIdentityInfo.fromJson(json);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<bool> _tryRefreshToken() => refreshSession();
@@ -4292,6 +4437,7 @@ class KugouApiClient {
     await _ensureInitialized();
     final currentToken = _token;
     final currentUserid = _userid;
+    final currentIdentity = _identity;
     if (currentToken == null || currentUserid == null) return false;
     try {
       final setCookies = <String>[];
@@ -4299,6 +4445,7 @@ class KugouApiClient {
         token: currentToken,
         userid: currentUserid,
         collectSetCookies: setCookies,
+        identity: currentIdentity,
       );
       if (result == null) return false;
       final rawStatus = result['status'];
@@ -4316,9 +4463,7 @@ class KugouApiClient {
       // 已登录的 SVIP 账号会被误判为“未取得 VIP 凭证”。
       final responseCookies = _parseSetCookieMap(setCookies);
       final rawData = result['data'];
-      final data = rawData is Map
-          ? Map<String, dynamic>.from(rawData)
-          : result;
+      final data = rawData is Map ? Map<String, dynamic>.from(rawData) : result;
       String? pick(dynamic v) {
         if (v == null) return null;
         final s = v.toString();
@@ -4327,10 +4472,13 @@ class KugouApiClient {
         if (s.isEmpty || s == 'undefined' || s == 'null') return null;
         return s;
       }
-      final newToken = pick(data['token']) ??
+
+      final newToken =
+          pick(data['token']) ??
           pick(result['token']) ??
           pick(responseCookies['token']);
-      final newUserid = pick(data['userid']) ??
+      final newUserid =
+          pick(data['userid']) ??
           pick(result['userid']) ??
           pick(responseCookies['userid']) ??
           pick(responseCookies['user_id']);
@@ -4342,13 +4490,15 @@ class KugouApiClient {
       // t1 是续期会话的滚动设备指纹：响应可能只在 data 或 Set-Cookie 里
       // 下发新值，下次续期必须带回，否则上游会把会话判成 20018。
       final newT1 =
-          pick(data['t1']) ??
-          pick(result['t1']) ??
-          pick(responseCookies['t1']);
+          pick(data['t1']) ?? pick(result['t1']) ?? pick(responseCookies['t1']);
       if (newToken == null &&
           newUserid == null &&
           newVipToken == null &&
           newT1 == null) {
+        return false;
+      }
+      // 续期期间若用户已切号/登出，不得把旧身份的续期结果写回当前账号。
+      if (_identity != currentIdentity || _userid != currentUserid) {
         return false;
       }
       await setLoginCookies(
@@ -4356,6 +4506,7 @@ class KugouApiClient {
         newUserid ?? currentUserid,
         vipToken: newVipToken ?? _vipToken,
         t1: newT1 ?? _t1,
+        identity: currentIdentity,
       );
       return isLoggedIn;
     } catch (e) {
@@ -4478,8 +4629,8 @@ class KugouApiClient {
     final code = errorCode is num
         ? errorCode.toInt().toString()
         : errorCode is String
-            ? errorCode
-            : null;
+        ? errorCode
+        : null;
     if (code == '20017' || code == '20018') return true;
 
     final status = json['status'];
@@ -4676,7 +4827,11 @@ class KugouApiClient {
       'style': ?style,
       'song_lang': ?songLang,
     };
-    return _post(KugouEndpoints.userPreferenceUpdate, data: data, noCache: true);
+    return _post(
+      KugouEndpoints.userPreferenceUpdate,
+      data: data,
+      noCache: true,
+    );
   }
 
   Future<KugouUserVipDetail?> getUserVipDetail() async {
@@ -4734,25 +4889,29 @@ class KugouApiClient {
   }
 
   /// 收藏页完整同步，避免过滤掉专辑后列表不满一屏而永远触发不了滚动分页。
-  Future<Map<String, dynamic>?> getAllUserPlaylists({bool noCache = false}) =>
-      _userDataWithRetry(
-        '收藏歌单列表',
-        () => loadFavoritePages(
-          pageSize: 30,
-          listKeys: const ['info', 'list'],
-          fetch: (page) =>
-              getUserPlaylist(page: page, pagesize: 30, noCache: noCache),
-          identity: (row) => '${row['type']}:${row['source']}:'
-              '${row['global_collection_id'] ?? row['listid'] ?? row['id'] ?? jsonEncode(row)}',
-        ),
-      );
+  Future<Map<String, dynamic>?> getAllUserPlaylists({
+    bool noCache = false,
+  }) => _userDataWithRetry(
+    '收藏歌单列表',
+    () => loadFavoritePages(
+      pageSize: 30,
+      listKeys: const ['info', 'list'],
+      fetch: (page) =>
+          getUserPlaylist(page: page, pagesize: 30, noCache: noCache),
+      identity: (row) =>
+          '${row['type']}:${row['source']}:'
+          '${row['global_collection_id'] ?? row['listid'] ?? row['id'] ?? jsonEncode(row)}',
+    ),
+  );
 
   Future<Map<String, dynamic>?> getUserFollow({
     bool noCache = false,
     int? page,
     int? pagesize,
   }) async {
-    return await _get(KugouEndpoints.userFollow, noCache: noCache,
+    return await _get(
+      KugouEndpoints.userFollow,
+      noCache: noCache,
       queryParameters: {
         if (page != null) 'page': page,
         if (pagesize != null) 'pagesize': pagesize,
@@ -4760,13 +4919,15 @@ class KugouApiClient {
     );
   }
 
-  Future<Map<String, dynamic>?> getAllUserFollow({bool noCache = false}) =>
-      loadFavoritePages(
-        pageSize: 100,
-        listKeys: const ['lists', 'info', 'list', 'fans'],
-        fetch: (page) => getUserFollow(page: page, pagesize: 100, noCache: noCache),
-        identity: (row) => '${row['singerid'] ?? row['singer_id'] ?? row['userid'] ?? row['id'] ?? jsonEncode(row)}',
-      );
+  Future<Map<String, dynamic>?> getAllUserFollow({
+    bool noCache = false,
+  }) => loadFavoritePages(
+    pageSize: 100,
+    listKeys: const ['lists', 'info', 'list', 'fans'],
+    fetch: (page) => getUserFollow(page: page, pagesize: 100, noCache: noCache),
+    identity: (row) =>
+        '${row['singerid'] ?? row['singer_id'] ?? row['userid'] ?? row['id'] ?? jsonEncode(row)}',
+  );
 
   Future<Map<String, dynamic>?> getUserFollowMessage(
     String userId, {
@@ -4928,10 +5089,15 @@ class KugouApiClient {
       }
       final headers = <String, String>{
         'Content-Type': 'application/octet-stream',
+        'X-Kugou-Platform': _identity.id,
         'x-apicache-bypass': '1',
       };
       if (_token != null && _userid != null) {
-        final cookieParts = <String>['token=$_token', 'userid=$_userid'];
+        final cookieParts = <String>[
+          'token=$_token',
+          'userid=$_userid',
+          'KUGOU_API_PLATFORM=${_identity.id}',
+        ];
         if (_dfid != null) cookieParts.add('dfid=$_dfid');
         headers['cookie'] = cookieParts.join(';');
         headers['Authorization'] = cookieParts.join(';');
@@ -4943,9 +5109,12 @@ class KugouApiClient {
         ..bodyBytes = body;
       final response = await client
           .send(request)
-          .timeout(const Duration(seconds: 60), onTimeout: () {
-        throw Exception('上传请求无响应（响应头超时）');
-      });
+          .timeout(
+            const Duration(seconds: 60),
+            onTimeout: () {
+              throw Exception('上传请求无响应（响应头超时）');
+            },
+          );
 
       // 非 200：错误响应是整块 JSON（授权/初始化失败等），与旧契约一致
       if (response.statusCode != 200) {
@@ -4954,7 +5123,9 @@ class KugouApiClient {
           final json = jsonDecode(text);
           if (json is Map<String, dynamic>) return json;
         } catch (_) {}
-        debugPrint('[API _postBinaryStreamed] Non-JSON error: ${response.statusCode}');
+        debugPrint(
+          '[API _postBinaryStreamed] Non-JSON error: ${response.statusCode}',
+        );
         return null;
       }
 
@@ -4966,8 +5137,7 @@ class KugouApiClient {
           // 每收到任意一行（进度/阶段/结果）都会重置该计时。
           .timeout(
             const Duration(seconds: 120),
-            onTimeout: (sink) =>
-                sink.addError(Exception('上传响应中断（120s 无进度）')),
+            onTimeout: (sink) => sink.addError(Exception('上传响应中断（120s 无进度）')),
           );
       await for (final raw in lines) {
         final line = raw.trim();
@@ -5350,6 +5520,7 @@ class KugouApiClient {
       }
       throw StateError('无法读取自建歌单，请刷新后重试');
     }
+
     return track_order.loadPlaylistTrackOrder(
       listId: listid,
       accountId: account,
@@ -5368,7 +5539,8 @@ class KugouApiClient {
     List<Song> reordered,
   ) async {
     final payload = track_order.buildPlaylistTrackOrder(
-      original.songs, reordered,
+      original.songs,
+      reordered,
     );
     if (!isLoggedIn || original.accountId != userid) {
       throw StateError('登录账号已变化，请重新打开排序');
@@ -6249,11 +6421,7 @@ class KugouApiClient {
   }) async {
     final json = await _get(
       KugouEndpoints.audioAccompany,
-      queryParameters: {
-        'hash': hash,
-        'mixId': mixId,
-        'fileName': fileName,
-      },
+      queryParameters: {'hash': hash, 'mixId': mixId, 'fileName': fileName},
     );
     if (json == null) return null;
     try {
@@ -6322,10 +6490,8 @@ class KugouApiClient {
   Future<Map<String, dynamic>?> claimDayVip(String receiveDay) async {
     return await _userDataWithRetry(
       '签到领取畅听VIP',
-      () => _post(
-        KugouEndpoints.youthDayVip,
-        data: {'receive_day': receiveDay},
-      ),
+      () =>
+          _post(KugouEndpoints.youthDayVip, data: {'receive_day': receiveDay}),
     );
   }
 

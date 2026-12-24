@@ -12,6 +12,8 @@ class KugouEndpoints {
   // Device
   static const String registerDev = '/register/dev';
   static const String serverNow = '/server/now';
+  /// 查询当前请求解析到的内核身份与能力边界（kugou-api-core v0.3.0+）。
+  static const String identity = '/identity';
 
   // Search
   static const String search = '/search';
@@ -160,18 +162,9 @@ class KugouEndpoints {
   // Login
   static const String login = '/login';
   static const String loginCellphone = '/login/cellphone';
-  static const String loginOpenplat = '/login/openplat';
   static const String loginQrKey = '/login/qr/key';
   static const String loginQrCreate = '/login/qr/create';
   static const String loginQrCheck = '/login/qr/check';
-  static const String loginWxCreate = '/login/wx/create';
-  static const String loginWxCheck = '/login/wx/check';
-
-  /// QQ 扫码登录（Rust `login.rs::handle_qq_qr_create`）。
-  /// 返回根级 `{qrcode, qrsig, ptqrtoken, pt_login_sig, pt_openlogin_data,
-  /// xlogin_url, cookie}`，check 时原样回传这 6 个会话字段。
-  static const String loginQqQrCreate = '/login/qq/qr/create';
-  static const String loginQqQrCheck = '/login/qq/qr/check';
   static const String loginToken = '/login/token';
   static const String loginDevice = '/login/device';
   static const String loginDeviceKick = '/login/device/kick';

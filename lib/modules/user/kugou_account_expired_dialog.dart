@@ -58,11 +58,12 @@ Future<void> _showExpiredAccountDialog(
   switch (action) {
     case 'relogin':
       // 重新登录：登录成功后 setLoginCookies 会清除该账号的过期标记
+      kugou.setLoginIdentity(account.identity);
       await navigator.push(
         MaterialPageRoute(builder: (_) => const LoginPage()),
       );
     case 'remove':
-      await kugou.removeAccount(account.userid);
+      await kugou.removeAccount(account.userid, identity: account.identity);
       if (!context.mounted) return;
       context.read<FavoritesProvider>().loadFavorites();
       showToast('已删除过期账号', long: true);

@@ -31,6 +31,7 @@ class _ChannelPageState extends State<ChannelPage> {
   final ScrollController _scrollController = ScrollController();
   bool _isLoading = true;
   bool _needsLogin = false;
+  bool _conceptUnsupported = false;
   List<KugouYouthChannel> _channels = [];
 
   @override
@@ -48,6 +49,16 @@ class _ChannelPageState extends State<ChannelPage> {
   }
 
   Future<void> _checkLoginAndLoad() async {
+    // /youth/channel/* 是概念版专属能力，标准版身份下内核直接 403。
+    if (!KugouApiClient().supportsConceptOnly) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _conceptUnsupported = true;
+        });
+      }
+      return;
+    }
     // /youth/channel/all 需登录：未登录直接提示去登录
     if (!KugouApiClient().isLoggedIn) {
       if (mounted) {
@@ -142,6 +153,19 @@ class _ChannelPageState extends State<ChannelPage> {
       ),
       body: _isLoading
           ? const Center(child: M3ELoadingIndicator())
+          : _conceptUnsupported
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      '频道是概念版专属功能，当前标准版账号暂不可用。',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                )
           : _channels.isEmpty
               ? _buildEmpty(cs)
               : Md3PullToRefresh(

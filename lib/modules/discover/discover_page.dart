@@ -483,6 +483,9 @@ class _DiscoverPageState extends State<DiscoverPage>
     if (!mounted) return; // 页面已销毁则放弃，避免访问 context 触发 null check 崩溃
     final kugou = context.read<KugouProvider>();
     final hasExistingData = kugou.hasLoadedDiscoverData;
+    // 概念版专属数据（/newsong/recommend、/discovery/card/*）在标准版身份下
+    // 由内核 403 门控：宿主侧同样不请求、不展示对应区块。
+    final conceptEnabled = kugou.supportsConceptOnly;
     // 私人 FM 不跟着刷新走。它背后是流式接口（`action=play`，「给我下一批」），
     // 每次请求返回的都是不同的一批歌，而发现页的 FM 卡片直接渲染列表第一首。
     // 跟着下拉刷新就会静默换掉卡上显示的、甚至正在播的那首歌：卡片与播放器
@@ -515,9 +518,10 @@ class _DiscoverPageState extends State<DiscoverPage>
         DiscoverSection.newSongs,
         DiscoverSection.newAlbums,
         if (needsPersonalFm) DiscoverSection.personalFm,
-        if (visibleSections.contains(DiscoverSection.conceptNewSong))
+        if (conceptEnabled &&
+            visibleSections.contains(DiscoverSection.conceptNewSong))
           DiscoverSection.conceptNewSong,
-        if (_sectionConfig.conceptCardsGroupVisible)
+        if (conceptEnabled && _sectionConfig.conceptCardsGroupVisible)
           DiscoverSection.discoveryCards,
       };
       if (mounted) {
@@ -566,13 +570,14 @@ class _DiscoverPageState extends State<DiscoverPage>
           kugou.getTopAlbum(forceRefresh: hasExistingData),
         ),
         // 概念新歌速递：批次流，续拉在详情页触底完成。
-        if (visibleSections.contains(DiscoverSection.conceptNewSong))
+        if (conceptEnabled &&
+            visibleSections.contains(DiscoverSection.conceptNewSong))
           _trackSectionLoad(
             DiscoverSection.conceptNewSong,
             kugou.getConceptNewSongs(forceRefresh: hasExistingData),
           ),
         // 概念发现卡片：歌曲类卡片聚合，下拉刷新整页触发重新请求。
-        if (_sectionConfig.conceptCardsGroupVisible)
+        if (conceptEnabled && _sectionConfig.conceptCardsGroupVisible)
           _trackSectionLoad(
             DiscoverSection.discoveryCards,
             kugou.getDiscoverCards(forceRefresh: hasExistingData),
@@ -615,9 +620,15 @@ class _DiscoverPageState extends State<DiscoverPage>
     // loading 收起，再按实际卡片数裁剪掉没有数据的槽位。
     final cardsLoading =
         _loadingSections.contains(DiscoverSection.discoveryCards) && cardCount == 0;
-    final sectionConfig = _sectionConfig.withAvailableCardCount(
+    final supportsConceptOnly = context.select<KugouProvider, bool>(
+      (k) => k.supportsConceptOnly,
+    );
+    var sectionConfig = _sectionConfig.withAvailableCardCount(
       cardsLoading ? -1 : cardCount,
     );
+    if (!supportsConceptOnly) {
+      sectionConfig = sectionConfig.withoutConceptOnly();
+    }
 
     return PopScope(
       // Launcher 编辑态：返回键先退出编辑态，不离开页面。

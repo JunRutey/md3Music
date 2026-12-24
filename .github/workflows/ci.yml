@@ -381,8 +381,12 @@ jobs:
           cache: true
 
       # 构建 Rust 桌面版 kugou_server.dll（jni 按 target_os=android 隔离，Windows 不引入 JNI 符号）
+      - name: Checkout kernel repository (kugou-api-core)
+        working-directory: ${{ github.workspace }}
+        run: git clone --depth 1 --branch v0.3.0 "https://github.com/JunRutey/kugou-api-core.git" ../kugou-api-core
+
       - name: Build Rust desktop dll
-        working-directory: kugou_api_server/rust
+        working-directory: kugou_api_server/host
         run: cargo build --release
 
       # 注意：CI 产物**不带 3D 封面**（与 main.yml 发布包同口径）。3D 封面在 Windows
@@ -402,7 +406,7 @@ jobs:
       - name: Copy kugou_server.dll to Release
         shell: pwsh
         run: |
-          Copy-Item kugou_api_server/rust/target/release/kugou_server.dll build/windows/x64/runner/Release/ -Force
+          Copy-Item kugou_api_server/host/target/release/kugou_server.dll build/windows/x64/runner/Release/ -Force
           Get-ChildItem build/windows/x64/runner/Release/
 
       # 随包 VC++ 运行库（便携版解压即用，目标机无需安装 VC++ 可再发行组件包）

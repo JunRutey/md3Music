@@ -58,6 +58,8 @@ class _ListenTogetherPageState extends State<ListenTogetherPage> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // 一起听（/listen/together/*）为概念版专属能力，标准版会话内核直接 403。
+      if (!context.read<KugouProvider>().supportsConceptOnly) return;
       final lt = context.read<ListenTogetherProvider>();
       // 并发触发解散记忆恢复（完成后 notifyListeners 刷新列表剔除），
       // 与首屏加载并行、不阻塞首屏
@@ -246,6 +248,21 @@ class _ListenTogetherPageState extends State<ListenTogetherPage> {
   }
 
   Widget _buildScaffold(BuildContext context) {
+    final account = context.watch<KugouProvider>();
+    if (!account.supportsConceptOnly) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('一起听')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              '一起听是概念版专属功能，当前标准版账号暂不可用。\n如需使用，请切换到概念版账号或重新登录概念版。',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
     final provider = context.watch<ListenTogetherProvider>();
     return Scaffold(
       // 玻璃态：内容滚到浮顶栏之下，GlassTopMask 才有内容可透出。

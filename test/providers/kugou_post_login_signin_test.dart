@@ -242,11 +242,11 @@ void main() {
 
   /// 所有登录方式都必须触发自动签到。
   ///
-  /// 登录入口有 5 条，但只有两个**收敛点**：
+  /// 登录入口有 3 条（酷狗扫码 / 手机验证码 / 多账号二次登录），只有两个**收敛点**：
   ///   - `completeThirdPartyLogin`：手机验证码登录、多账号二次登录
-  ///     （都经 `_completePhoneLogin` 汇入）、微信扫码、QQ 扫码；
-  ///   - `checkQrCode`：App 内扫码登录。
-  /// 只要这两处都调度了签到，5 条路径就全覆盖。本组用例钉住这个契约，
+  ///     （都经 `_completePhoneLogin` 汇入）；
+  ///   - `checkQrCode`：酷狗 App 扫码登录。
+  /// 只要这两处都调度了签到，3 条路径就全覆盖。本组用例钉住这个契约，
   /// 防止以后新增登录方式时又漏掉签到。
   group('所有登录方式都必须触发自动签到', () {
     test('手机验证码登录（经 _completePhoneLogin）→ 10s 后签到', () {
@@ -270,20 +270,6 @@ void main() {
           probe.upgradeCalls,
           greaterThan(0),
           reason: '签到应走完整双签到（claim + upgrade）',
-        );
-      });
-    });
-
-    test('第三方登录（微信/QQ 共用入口）→ 10s 后签到', () {
-      fakeAsync((async) {
-        provider.completeThirdPartyLogin(token: 'wx-tok', userid: '73002');
-        async.flushMicrotasks();
-        async.elapse(const Duration(seconds: 11));
-
-        expect(
-          probe.claimCalls,
-          greaterThan(0),
-          reason: '微信/QQ 扫码登录成功后必须签到',
         );
       });
     });

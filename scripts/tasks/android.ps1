@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   Android 一键打包：Rust 交叉编译（按需）+ Flutter 分包 APK。
@@ -111,8 +111,9 @@ if (Test-Path $script:Md3CommonPath) {
     function Assert-Command { param([Parameter(Mandatory)][string]$Name, [string]$Hint) if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) { throw "未找到 $Name$(if ($Hint) { "：$Hint" })" } }
     function Test-HasCommand([string]$Name) { [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
     function Add-CargoToPath { $b = Join-Path $env:USERPROFILE '.cargo\bin'; if ((Test-Path $b) -and ($env:Path -notlike "*$b*")) { $env:Path = "$b;$env:Path" } }
-    function Test-RustDirty { $root = Get-RepoRoot; if (-not (Test-HasCommand git)) { return $false }; $st = & git -C $root status --porcelain -- kugou_api_server/rust/ 2>$null; ($LASTEXITCODE -eq 0) -and [bool]$st }
-    function Test-RustStaleLibrary { param([string]$JniDir, [string[]]$Abis = @('arm64-v8a','armeabi-v7a','x86_64')) $root = Get-RepoRoot; $rustDir = Join-Path $root 'kugou_api_server\rust'; if (-not $JniDir) { $JniDir = Join-Path $root 'android\app\src\main\jniLibs' }; $inputs = @(Get-ChildItem (Join-Path $rustDir 'src') -File -Recurse -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $rustDir 'Cargo.*') -File -ErrorAction SilentlyContinue); if (-not $inputs.Count) { return $false }; $newest = ($inputs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc; foreach ($abi in $Abis) { $dst = Join-Path $JniDir "$abi\libkugou_server.so"; if (-not (Test-Path $dst)) { return $true }; if ($newest -gt (Get-Item $dst).LastWriteTimeUtc) { return $true } }; return $false }
+    function Get-KernelDir { $root = Get-RepoRoot; return (Join-Path (Split-Path -Parent $root) 'kugou-api-core') }
+    function Test-RustDirty { $root = Get-RepoRoot; if (-not (Test-HasCommand git)) { return $false }; $st = & git -C $root status --porcelain -- kugou_api_server/host/ 2>$null; if (($LASTEXITCODE -eq 0) -and [bool]$st) { return $true }; $kernel = Get-KernelDir; if (Test-Path (Join-Path $kernel '.git')) { $st2 = & git -C $kernel status --porcelain 2>$null; return ($LASTEXITCODE -eq 0) -and [bool]$st2 }; return $false }
+    function Test-RustStaleLibrary { param([string]$JniDir, [string[]]$Abis = @('arm64-v8a','armeabi-v7a','x86_64')) $root = Get-RepoRoot; $rustDir = Join-Path $root 'kugou_api_server\host'; $coreDir = Join-Path (Split-Path -Parent $root) 'kugou-api-core'; if (-not $JniDir) { $JniDir = Join-Path $root 'android\app\src\main\jniLibs' }; $inputs = @(Get-ChildItem (Join-Path $rustDir 'src') -File -Recurse -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $rustDir 'Cargo.*') -File -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $coreDir 'src') -File -Recurse -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $coreDir 'Cargo.*') -File -ErrorAction SilentlyContinue); if (-not $inputs.Count) { return $false }; $newest = ($inputs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc; foreach ($abi in $Abis) { $dst = Join-Path $JniDir "$abi\libkugou_server.so"; if (-not (Test-Path $dst)) { return $true }; if ($newest -gt (Get-Item $dst).LastWriteTimeUtc) { return $true } }; return $false }
     function Remove-ItemBypass([string]$Path) { if (Test-Path -LiteralPath $Path) { $item = Get-Item -LiteralPath $Path -Force; if ($item -is [System.IO.DirectoryInfo]) { [System.IO.Directory]::Delete($item.FullName, $true) } else { [System.IO.File]::Delete($item.FullName) } } }
     function Get-PubspecVersion { $pub = Get-Content (Join-Path (Get-RepoRoot) 'pubspec.yaml') | Select-String '^version:'; if ($pub) { ($pub.ToString() -replace '^version:\s*', '' -split '\+')[0] } else { '0.0.0' } }
     function Get-ApkDisplayName { param([Parameter(Mandatory)][string]$Abi, [Parameter(Mandatory)][string]$Flavor, [Parameter(Mandatory)][ValidateSet('release','debug')][string]$BuildType, [string]$Version) if (-not $Version) { $Version = Get-PubspecVersion }; $s = if ($BuildType -eq 'debug') { '-debug' } else { '' }; "MD3Music-$Version-$(if ($Flavor -eq 'lite') { 'standard' } else { $Flavor })-$Abi$s.apk" }
@@ -121,7 +122,8 @@ if (Test-Path $script:Md3CommonPath) {
 }
 
 $RepoRoot  = Get-RepoRoot
-$RustDir   = Join-Path $RepoRoot 'kugou_api_server\rust'
+$RustDir   = Join-Path $RepoRoot 'kugou_api_server\host'
+$KernelDir = Get-KernelDir
 $JniDir    = Join-Path $RepoRoot 'android\app\src\main\jniLibs'
 $Toolchain = 'stable-x86_64-pc-windows-gnu'               # msvc 缺 link.exe，用 GNU toolchain 交叉编译
 # host 侧 C 编译器（编译 build-script 用，如 ring 的 cc-rs）
@@ -216,6 +218,7 @@ if (-not $needRust) {
 if ($needRust) {
     Write-Step "检测到 Rust 代码改动，开始交叉编译（$Toolchain）"
     Assert-Command cargo '请先安装 rustup（https://rustup.rs/）'
+    if (-not (Test-Path (Join-Path $KernelDir 'Cargo.toml'))) { throw "缺少独立内核仓库：$KernelDir。请先在本仓库同级 clone https://github.com/JunRutey/kugou-api-core" }
     # android target 是按 toolchain 分开安装的：$Toolchain 被 rustup update 重建后会丢掉它们，
     # 缺失时 rustc 只报 `can't find crate for core`（看不出真实原因），故先补齐
     # （与 build_android.sh 第 2 步同口径；注意不能用默认 toolchain 的 target 列表判断）

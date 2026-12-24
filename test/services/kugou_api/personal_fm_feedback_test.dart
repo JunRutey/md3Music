@@ -4,7 +4,7 @@
 // 而它在批次响应里藏在 rec_song_info 内；一旦丢字段，红心/垃圾桶/播放完成全部静默失效
 // （历史回归：KugouProvider._fillPersonalFmAlbumNames 用 copyWith 重建详情时把 curMark 丢了）。
 // 另一半契约在本地服务端：Rust 的 apicache 按 URL 缓存成功响应 120s
-// （kugou_api_server/rust/src/server.rs），[_onRequest] 只有在 extra['noCache'] 为真时才保留
+// （kugou-api-core/src/server.rs），[_onRequest] 只有在 extra['noCache'] 为真时才保留
 // x-apicache-bypass 头并追加 t= 戳，否则同参数的反馈会被缓存原样回放、根本到不了上游。
 import 'dart:convert';
 import 'dart:typed_data';

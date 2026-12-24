@@ -206,15 +206,30 @@ flutter pub get
 
 ### 3. 构建 Rust 服务器（可选）
 
-`libkugou_server.so` 已提交进 Git 仓库，通常无需重新编译。仅当你修改了 `kugou_api_server/rust/src/` 下的代码时才需要重建：
+仓库内的预编译 `libkugou_server.so` 可能仍来自旧内核；要使用 **v0.3.0 的 lite/standard 双身份**能力（尤其是标准版登录与取流），必须按下面步骤重新编译宿主库。`Debug Build & Test` 测试构建和 `Android Release APK` 正式构建会在 CI 中自动拉取内核并重建 arm64-v8a 库。
+
+- **酷狗协议内核**在独立仓库 [kugou-api-core](https://github.com/JunRutey/kugou-api-core)，适配基线为 **v0.3.0**（`lite` 概念版 / `standard` 标准版双身份）；本地开发时需与本仓库**同级**放置（`../kugou-api-core`，CI 会自动 clone 并检出 `v0.3.0`）：
+
+  ```bash
+  git clone --depth 1 --branch v0.3.0 https://github.com/JunRutey/kugou-api-core.git ../kugou-api-core
+  ```
+
+- **宿主桥接层**（dart:ffi 启动函数 / JNI / 频谱）在 `kugou_api_server/host/`，通过 path 依赖把内核静态链接进 `libkugou_server.so` / `kugou_server.dll`。
+
+**账号身份说明**：登录页可在「概念版 / 标准版」之间选择。宿主为每个请求带 `X-Kugou-Platform`，按 `(userid, identity)` 隔离保存 `token / vip_token / t1`，同一酷狗号的两套身份互不覆盖、续期互不串用；账号管理会显示身份标签。标准版支持标准协议登录、续期与取流（可上探 `viper_tape`，实际以账号权益为准），但内核会停用 `/youth/*`、`/ai/free/*`、`/discovery/card/*`、`/listen/together/*`、`/newsong/recommend` 等概念版专属能力，界面相应隐藏签到会员卡、概念发现区块、频道与一起听入口，并自动改用标准版播放历史上传/读取通道。未验证的会员权益与母带取流请以真实账号测试为准。
 
 ```bash
-# 主机编译验证
-cd kugou_api_server/rust
+# 宿主动态库（同时编译同级的 kugou-api-core）
+cd kugou_api_server/host
 cargo build --release
 
 # 安卓交叉编译（4 个 ABI，需要 NDK）
 ./build_android.sh
+
+# 内核自身的单元测试 / 独立运行（在独立仓库）
+cd ../../../kugou-api-core
+cargo test
+cargo run --release -- --port 0 --data-dir ./data
 ```
 
 ### 4. 运行应用（调试模式）
@@ -363,28 +378,29 @@ md3Music/
 
 ### 修改嵌入式服务器代码
 
-1. 修改 `kugou_api_server/rust/src/` 目录下的 Rust 源代码
-2. 主机编译验证：
+1. 协议/API 模块、登录、签名等改动在独立仓库 `../kugou-api-core/src/`；JNI、dart:ffi 启动符号、音频频谱等宿主特化改动在 `kugou_api_server/host/src/`
+2. 内核编译与测试：
    ```bash
-   cd kugou_api_server/rust
+   cd ../kugou-api-core
    cargo build --release
    cargo test        # 运行测试
    cargo clippy      # 静态检查
    ```
-3. 安卓交叉编译（需要 NDK）：`./build_android.sh`
-4. 重新编译 App
+3. 宿主桥接层编译（或在 Android 上交叉编译）：`cd kugou_api_server/host && cargo build --release`；安卓执行 `./build_android.sh`
+4. 重新编译 App（产物名仍为 `libkugou_server.so` / `kugou_server.dll`，App 侧加载路径不变）
 
 ### 添加新 API 模块
 
-在 `kugou_api_server/rust/src/modules/` 下新建 `.rs` 文件，实现对应的 API 端点处理函数，然后在 `modules/mod.rs` 的 `register()` 中注册路由。改动前请先核对上游接口文档、`MakcRe/KuGouMusicApi` 对应模块与当前 Rust 实现。
+在独立仓库 `../kugou-api-core/src/modules/` 下新建 `.rs` 文件，实现对应的 API 端点处理函数，然后在 `modules/mod.rs` 的 `register()` 中注册路由。改动前请先核对上游接口文档、`MakcRe/KuGouMusicApi` 对应模块与当前 Rust 实现。
 
 ### 调试 API 服务器
 
 若要在本地（不嵌入 App）调试 API 服务器：
 
 ```bash
-cd kugou_api_server/rust
-cargo test          # 本地测试
+cd ../kugou-api-core
+cargo test                              # 本地测试
+cargo run --release -- --port 0 --data-dir ./data   # 独立 HTTP 服务
 ```
 
 ***
@@ -426,7 +442,7 @@ A: 登录/注册/验证码已全部本地化：由嵌入式 Rust 服务器直连
 
 **Q: 如何修改 API 服务器代码？**
 
-A: 修改 `kugou_api_server/rust/src/` 下的 Rust 代码，运行 `cargo build --release` 编译验证，安卓侧执行 `./build_android.sh` 交叉编译，再重新编译 App。
+A: 协议/API 改动在独立仓库 `../kugou-api-core/src/`，先在该仓库运行 `cargo test` / `cargo build --release`；宿主桥接（JNI / dart:ffi / 频谱）在 `kugou_api_server/host/`。之后在 host 目录运行 `cargo build --release` 或 `./build_android.sh` 产出应用用的动态库，再重新编译 App。
 
 **Q: 为什么 Rust 服务器需要 NDK？**
 

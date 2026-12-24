@@ -36,7 +36,7 @@
    - `getSongUrl()` 对有 `vip_token` 的账号先请求 `/song/url/new`（Rust → `/v6/priv_url`），失败再 `/song/url`（Rust → `/v5/url`）。
    - 客户端已有 `getPrivilegeLite()` 和 `parsePrivilegeLiteResponse()`，可读取逐档 `exists/obtainable/need_vip/require_vip_type/size/extname`，适合后续做“此歌/此账号可用音质探测”。
 
-4. **Rust 上游请求** `kugou_api_server/rust/src/modules/song_url_new.rs`
+4. **Rust 上游请求** `kugou-api-core/src/modules/song_url_new.rs`
    - `/v6/priv_url` 的请求 `qualities` 共 9 档，顺序固定：
      `128, 320, flac, high, multitrack, viper_atmos, viper_tape, viper_clear, super`
    - 参考 Node 实现 `.debug/KuGouMusicApi/module/song_url_new.js` 使用同一数组；`/v5/url` 的 `quality` 则是直接传请求值。

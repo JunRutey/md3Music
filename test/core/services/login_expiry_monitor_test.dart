@@ -5,6 +5,7 @@ import 'package:md3music/core/services/login_expiry_monitor.dart';
 import 'package:md3music/data/models/kugou_account.dart';
 import 'package:md3music/legacy_main.dart' show appNavigatorKey;
 import 'package:md3music/providers/kugou_provider.dart';
+import 'package:md3music/services/kugou_api/kugou_identity.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -154,5 +155,8 @@ class _FakeKugouProvider extends KugouProvider {
   }
 
   @override
-  Future<void> removeAccount(String userid) async {}
+  Future<void> removeAccount(
+    String userid, {
+    KugouIdentity? identity,
+  }) async {}
 }

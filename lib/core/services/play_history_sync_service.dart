@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../data/repositories/history_repository.dart';
 import '../../data/models/song.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
+import '../../services/kugou_api/kugou_identity.dart';
 import 'playback_duration_tracker.dart';
 
 /// 云端播放历史上传——「听歌历史云端统一」的写入口。
@@ -62,6 +63,8 @@ class PlayHistorySyncService {
 
   /// 当前计时段所属账号（`onSongStarted` 时记下，结账时校验防切号错记）。
   String? _segmentUserid;
+  /// 当前计时段所属身份：同一 userid 的 lite/standard 是不同账号，不可串账。
+  KugouIdentity? _segmentIdentity;
 
   bool _flushing = false;
 
@@ -88,10 +91,13 @@ class PlayHistorySyncService {
       // 无云端身份（纯本地文件）：不开段不计时，本段不存在可上传的东西
       _segmentStartedAtSec = null;
       _segmentUserid = null;
+      _segmentIdentity = null;
       return;
     }
     // 段的归属在开段时就锁定（结账时账号可能已变）
-    _segmentUserid = KugouApiClient().userid;
+    final client = KugouApiClient();
+    _segmentUserid = client.userid;
+    _segmentIdentity = client.identity;
     _segmentStartedAtSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     tracker.start(songId: song.id, mixsongid: mxid, playing: playing);
   }
@@ -120,20 +126,27 @@ class PlayHistorySyncService {
     tracker.discard();
     _segmentStartedAtSec = null;
     _segmentUserid = null;
+    _segmentIdentity = null;
   }
 
   /// 结账一个播放段：阈值/账号/开关/登录全过才真正上传。
   Future<void> _settleSegment(PlaybackSegment segment) async {
     final startedAtSec = _segmentStartedAtSec;
     final segmentUid = _segmentUserid;
+    final segmentIdentity = _segmentIdentity;
     _segmentStartedAtSec = null;
     _segmentUserid = null;
+    _segmentIdentity = null;
     if (!segment.reachesThreshold(minUploadMs)) return;
     // 切号保护：段开始时所属账号与当前账号不一致 → 丢弃（宁少记不错记）
-    final currentUid = KugouApiClient().userid;
-    if (segmentUid != null && segmentUid != currentUid) return;
+    final client = KugouApiClient();
+    final currentUid = client.userid;
+    if (segmentUid != null &&
+        (segmentUid != currentUid || segmentIdentity != client.identity)) {
+      return;
+    }
     if (!await _enabled()) return;
-    if (!KugouApiClient().isLoggedIn) return;
+    if (!client.isLoggedIn) return;
     // pc 取本地计数（含本次播放——addHistory 在播放开始边沿 +1）；
     // 云端保持 max(服务器, pc)，取不到时不上传 pc 只追加一条记录。
     int? pc;
@@ -205,7 +218,11 @@ class PlayHistorySyncService {
   }
 
   /// 当前上传通道（默认概念版）；每次上报前重读，设置页切换即时生效。
+  ///
+  /// 标准版身份下 `/youth/playhistory/upload` 被内核 403 门控，自动改用
+  /// 标准版 `/playhistory/upload`（不修改用户保存的偏好，切回 lite 恢复原值）。
   Future<String> _edition() async {
+    if (!KugouApiClient().supportsConceptOnly) return _editionStandard;
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_editionPrefsKey);
     return raw == _editionStandard ? _editionStandard : _editionConcept;
@@ -214,8 +231,13 @@ class PlayHistorySyncService {
   // ---- pending 队列（按账号隔离的 JSON 列表）----
 
   Future<String> _pendingKey() async {
-    final uid = KugouApiClient().userid ?? '';
-    return '$_pendingPrefsKeyPrefix${uid.isEmpty ? '' : '_$uid'}';
+    final client = KugouApiClient();
+    final uid = client.userid ?? '';
+    final suffix = uid.isEmpty ? '' : '_$uid';
+    // lite 保持历史键名；standard 使用独立队列，避免同 userid 两身份串账。
+    return client.identity == KugouIdentity.lite
+        ? '$_pendingPrefsKeyPrefix$suffix'
+        : '${_pendingPrefsKeyPrefix}_${client.identity.id}$suffix';
   }
 
   Future<void> _enqueue(

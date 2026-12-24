@@ -216,7 +216,10 @@ class _UserCenterPageState extends State<UserCenterPage> {
                 const SliverToBoxAdapter(child: Gap(AppSpacing.lg)),
                 _buildActionGrid(cs),
                 const SliverToBoxAdapter(child: Gap(AppSpacing.lg)),
-                _buildVipCard(cs, tt, kugou),
+                // 签到日历 / 概念会员权益为概念版专属（/youth/*）；标准版账号
+                // 的内核会直接 403，宿主侧不展示该卡片。
+                if (kugou.supportsConceptOnly)
+                  _buildVipCard(cs, tt, kugou),
 
                 // 登录设备管理 / 黑名单管理 / 听歌偏好只保留在「账号管理」
                 // 底部面板内（点用户卡片其余区域打开），主页不再重复展示。
@@ -893,7 +896,8 @@ class _UserCenterPageState extends State<UserCenterPage> {
   ) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
-    final isCurrent = account.userid == kugou.userid;
+    final isCurrent =
+        account.userid == kugou.userid && account.identity == kugou.identity;
     final displayName = (account.nickname != null && account.nickname!.isNotEmpty)
         ? account.nickname!
         : '用户 ${account.userid}';
@@ -913,6 +917,24 @@ class _UserCenterPageState extends State<UserCenterPage> {
               ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(
+              color: account.identity.conceptOnlyEnabled
+                  ? cs.secondaryContainer
+                  : cs.tertiaryContainer,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              account.identity.label,
+              style: tt.labelSmall?.copyWith(
+                color: account.identity.conceptOnlyEnabled
+                    ? cs.onSecondaryContainer
+                    : cs.onTertiaryContainer,
+              ),
             ),
           ),
           if (account.expired) ...[
@@ -1013,7 +1035,10 @@ class _UserCenterPageState extends State<UserCenterPage> {
       );
       if (confirmed != true || !context.mounted) return;
 
-      final result = await kugou.switchAccount(account.userid);
+      final result = await kugou.switchAccount(
+        account.userid,
+        identity: account.identity,
+      );
       switch (result) {
         case SwitchAccountResult.success:
           if (pageContext.mounted) {
@@ -1077,7 +1102,9 @@ class _UserCenterPageState extends State<UserCenterPage> {
     final sheetNavigator = Navigator.of(context);
     final sheetRoute = ModalRoute.of(context);
     try {
-      final isCurrent = account.userid == kugou.userid;
+      final isCurrent =
+          account.userid == kugou.userid &&
+          account.identity == kugou.identity;
       final confirmed = await showGlassConfirmDialog(
         context: context,
         title: '删除账号',
@@ -1090,7 +1117,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
       );
       if (confirmed != true || !context.mounted) return;
 
-      await kugou.removeAccount(account.userid);
+      await kugou.removeAccount(account.userid, identity: account.identity);
       if (!context.mounted) return;
       if (isCurrent) {
         if (pageContext.mounted) {

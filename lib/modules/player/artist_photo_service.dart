@@ -10,7 +10,7 @@ typedef ArtistPhotoFetcher = Future<String> Function(Uri uri);
 
 Future<String> _defaultFetcher(Uri uri) async => (await http.get(uri)).body;
 
-/// 歌手写真数据源（`/images/audio`，Rust 侧 `kugou_api_server/rust/src/modules/images.rs`）。
+/// 歌手写真数据源（`/images/audio`，Rust 侧 `kugou-api-core/src/modules/images.rs`）。
 ///
 /// MD3 播放页（[ArtistPhotoBackground]）与 AM 播放页（[AmArtistPhotoLayer]）
 /// 共用同一份「拉取 + 解析」，避免两处各写一份后漂移。

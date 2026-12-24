@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   Windows 桌面一键打包：产出便携版 zip。
@@ -6,7 +6,7 @@
 .DESCRIPTION
   完整流程：
     1. 检测 Visual Studio（Flutter Windows 桌面构建硬依赖 MSVC，缺则明确报错）
-    2. 构建 Rust 桌面版 kugou_server.dll（走 kugou_api_server/rust/build_desktop.ps1，
+    2. 构建 Rust 桌面版 kugou_server.dll（走 kugou_api_server/host/build_desktop.ps1，
        自动选 MSVC/GNU 工具链）
     3. flutter build windows --release（默认不带 3D 封面编译期开关）
     4. 把 kugou_server.dll 复制到 exe 同目录
@@ -80,14 +80,16 @@ if (Test-Path $script:Md3CommonPath) {
     function Assert-Command { param([Parameter(Mandatory)][string]$Name, [string]$Hint) if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) { throw "未找到 $Name$(if ($Hint) { "：$Hint" })" } }
     function Test-HasCommand([string]$Name) { [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
     function Add-CargoToPath { $b = Join-Path $env:USERPROFILE '.cargo\bin'; if ((Test-Path $b) -and ($env:Path -notlike "*$b*")) { $env:Path = "$b;$env:Path" } }
-    function Test-RustDirty { $root = Get-RepoRoot; if (-not (Test-HasCommand git)) { return $false }; $st = & git -C $root status --porcelain -- kugou_api_server/rust/ 2>$null; ($LASTEXITCODE -eq 0) -and [bool]$st }
+    function Get-KernelDir { $root = Get-RepoRoot; return (Join-Path (Split-Path -Parent $root) 'kugou-api-core') }
+    function Test-RustDirty { $root = Get-RepoRoot; if (-not (Test-HasCommand git)) { return $false }; $st = & git -C $root status --porcelain -- kugou_api_server/host/ 2>$null; if (($LASTEXITCODE -eq 0) -and [bool]$st) { return $true }; $kernel = Get-KernelDir; if (Test-Path (Join-Path $kernel '.git')) { $st2 = & git -C $kernel status --porcelain 2>$null; return ($LASTEXITCODE -eq 0) -and [bool]$st2 }; return $false }
     function Get-PubspecVersion { $pub = Get-Content (Join-Path (Get-RepoRoot) 'pubspec.yaml') | Select-String '^version:'; if ($pub) { ($pub.ToString() -replace '^version:\s*', '' -split '\+')[0] } else { '0.0.0' } }
     function Remove-ItemBypass([string]$Path) { if (Test-Path -LiteralPath $Path) { $item = Get-Item -LiteralPath $Path -Force; if ($item -is [System.IO.DirectoryInfo]) { [System.IO.Directory]::Delete($item.FullName, $true) } else { [System.IO.File]::Delete($item.FullName) } } }
     function Sync-SettingsSearchIndex { }   # 公开树无 scripts/tools，设置为搜索索引同步为空操作
 }
 
 $RepoRoot   = Get-RepoRoot
-$RustDir    = Join-Path $RepoRoot 'kugou_api_server\rust'
+$RustDir    = Join-Path $RepoRoot 'kugou_api_server\host'
+$KernelDir  = Join-Path (Split-Path -Parent $RepoRoot) 'kugou-api-core'
 $DllPath    = Join-Path $RustDir 'target\release\kugou_server.dll'
 $StampPath  = Join-Path $RustDir 'target\release\kugou_server.toolchain'
 $ReleaseDir = Join-Path $RepoRoot 'build\windows\x64\runner\Release'
@@ -341,7 +343,7 @@ if (-not $needRust -and -not $SkipRust) {
     # c) 兜底：dll 比 Cargo.toml/src 旧说明 Rust 改过但未同步（a 已保证 dll 存在）
     if (-not $needRust) {
         $dllTime = (Get-Item $DllPath).LastWriteTime
-        $anyNewer = Get-ChildItem (Join-Path $RustDir 'src'), (Join-Path $RustDir 'Cargo.toml') -Recurse -File -ErrorAction SilentlyContinue |
+        $anyNewer = Get-ChildItem (Join-Path $RustDir 'src'), (Join-Path $RustDir 'Cargo.toml'), (Join-Path $KernelDir 'src'), (Join-Path $KernelDir 'Cargo.toml') -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -gt $dllTime }
         if ($anyNewer) { $needRust = $true }
     }
@@ -363,6 +365,7 @@ if (-not $needRust -and -not $SkipRust) {
 
 if ($needRust) {
     Write-Step '构建 Rust 桌面 kugou_server.dll'
+    if (-not (Test-Path (Join-Path $KernelDir 'Cargo.toml'))) { throw "缺少独立内核仓库：$KernelDir。请先在本仓库同级 clone https://github.com/JunRutey/kugou-api-core" }
     Invoke-Native { & (Join-Path $RustDir 'build_desktop.ps1') }
 } else {
     if ($SkipRust) { Write-Step '按 -SkipRust 跳过 Rust 构建' }

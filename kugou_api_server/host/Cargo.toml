@@ -1,0 +1,28 @@
+[package]
+name = "kugou-server-host"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kugou_server"
+crate-type = ["cdylib"]
+
+[dependencies]
+# 酷狗 API 内核：独立仓库（与本仓库同级的 kugou-api-core 工作目录）。
+kugou-api-core = { path = "../../../kugou-api-core" }
+# 频谱分析：realfft（应用侧音频可视化，不属于内核）
+realfft = "3"
+# Android 日志初始化（log::LevelFilter，仅 android target 使用）
+log = "0.4"
+
+# 仅 Android 需要 JNI 导出符号与 logcat 日志；桌面不引入 JNI
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+android_logger = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = "debuginfo"

@@ -292,7 +292,12 @@ class ListenStatsProvider extends ChangeNotifier {
     notifyListeners();
     try {
       final bp = force ? null : _historyNextBp;
-      final resp = source == SettingsRepository.playHistoryReadSourceConcept
+      // 概念版历史读取源 /youth/playhistory/get 在标准版身份下由内核 403；
+      // 自动改用标准版 /user/history，避免标准版账号云端历史页永远报错。
+      final useConceptSource =
+          source == SettingsRepository.playHistoryReadSourceConcept &&
+          _apiClient.supportsConceptOnly;
+      final resp = useConceptSource
           ? await _apiClient.getYouthHistory(bp: bp)
           : await _apiClient.getUserHistory(bp: bp);
       if (epoch != _fetchEpoch) return; // 已被切换数据源/重置淘汰

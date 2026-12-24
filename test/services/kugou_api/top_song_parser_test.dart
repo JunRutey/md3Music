@@ -1,6 +1,6 @@
 // 钉住「新歌速递」`/top/song` 的真实响应形态，防止日后重构解析器时静默打空。
 //
-// 已核实的事实（EchoMusic 实测 + 本仓 Rust `kugou_api_server/rust/src/modules/top.rs:182-195`
+// 已核实的事实（EchoMusic 实测 + 本仓 Rust `kugou-api-core/src/modules/top.rs:182-195`
 // 的 `handle_song` 原样透传上游 `/musicadservice/container/v1/newsong_publish`）：
 //   响应是 `{status, error_code, data: [ <song>... ]}`——**data 本身就是歌曲数组**，
 //   不是 `data.list` / `data.song_list`。因此命中的是 parseHomeDiscoverSongs 的

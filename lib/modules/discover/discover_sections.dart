@@ -382,6 +382,25 @@ class DiscoverSectionConfig {
         availableCardCount: count,
       );
 
+  /// 标准版账号（standard）停用概念版专属区块后的内存快照：不落盘。
+  ///
+  /// 隐藏「概念新歌速递」与整组「概念发现卡片」槽位；切回概念版账号后仍按
+  /// 用户原先保存的布局显示，不破坏个性化配置。
+  DiscoverSectionConfig withoutConceptOnly() => DiscoverSectionConfig(
+    order: order,
+    hidden: {
+      ...hidden,
+      DiscoverSection.conceptNewSong,
+      DiscoverSection.discoveryCards,
+    },
+    sizes: sizes,
+    cardUiSections: cardUiSections,
+    shapes: shapes,
+    rotations: rotations,
+    hiddenCardSlots: hiddenCardSlots,
+    availableCardCount: availableCardCount,
+  );
+
   /// 单独切换一个概念卡片槽位的显隐；打开槽位时自动把整组开关也打开，
   /// 否则会出现「槽位开了但整组关着、卡片仍不显示」的困惑。
   DiscoverSectionConfig toggleConceptCardSlot(DiscoverSection slot) {

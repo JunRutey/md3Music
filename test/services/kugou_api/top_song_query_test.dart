@@ -1,6 +1,6 @@
 // 钉住 getTopSong 的 query 参数契约。
 //
-// 为什么必须钉：Rust 侧 `/top/song`（kugou_api_server/rust/src/modules/top.rs:182-195）
+// 为什么必须钉：Rust 侧 `/top/song`（kugou-api-core/src/modules/top.rs:182-195）
 // 只读这三个 query key —— `type` → 上游 `rank_id`（默认 21608 = 新歌速递）、
 // `page`（默认 1）、`pagesize`（默认 30）。历史上 Dart 桩只发 `page`，
 // 于是 rank_id 永远是默认值、翻页也翻不动；参数名一旦写错，服务端会静默回退默认值，

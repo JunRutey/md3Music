@@ -12,6 +12,7 @@ import 'package:md3music/providers/favorites_provider.dart';
 import 'package:md3music/providers/kugou_provider.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 import 'package:md3music/providers/theme_provider.dart';
+import 'package:md3music/services/kugou_api/kugou_identity.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
 
 void main() {
@@ -179,6 +180,9 @@ class _FakeKugouProvider extends KugouProvider {
   String? get userid => 'current';
 
   @override
+  KugouIdentity get identity => KugouIdentity.lite;
+
+  @override
   KugouUserDetail? get userInfo =>
       const KugouUserDetail(userid: 'current', nickname: '测试用户');
 
@@ -186,7 +190,10 @@ class _FakeKugouProvider extends KugouProvider {
   List<KugouAccount> get savedAccounts => _accounts;
 
   @override
-  Future<SwitchAccountResult> switchAccount(String userid) {
+  Future<SwitchAccountResult> switchAccount(
+    String userid, {
+    KugouIdentity? identity,
+  }) {
     switchCalls++;
     return switchResult ?? Future.value(SwitchAccountResult.success);
   }
@@ -204,7 +211,10 @@ class _FakeKugouProvider extends KugouProvider {
   Future<bool> getGradeInfo() async => false;
 
   @override
-  Future<void> removeAccount(String userid) async {}
+  Future<void> removeAccount(
+    String userid, {
+    KugouIdentity? identity,
+  }) async {}
 }
 
 class _FakeFavoritesProvider extends FavoritesProvider {

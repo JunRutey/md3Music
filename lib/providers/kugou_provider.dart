@@ -13,6 +13,7 @@ import '../data/repositories/lyric_selection_repository.dart';
 import '../data/repositories/settings_repository.dart';
 import '../core/services/listening_grade_service.dart';
 import '../services/kugou_api/kugou_api_client.dart';
+import '../services/kugou_api/kugou_identity.dart';
 import '../services/kugou_api/lyric_candidate.dart';
 import '../services/kugou_api/lyric_lookup_result.dart';
 import '../services/kugou_api/kugou_models.dart';
@@ -143,9 +144,42 @@ class KugouProvider extends ChangeNotifier {
 
   KugouApiClient get apiClient => _apiClient;
 
+  // ==================== 账号身份（lite 概念版 / standard 标准版） ====================
+
+  /// 登录页当前选择的身份；null 表示跟随当前生效账号（未登录时为 lite）。
+  KugouIdentity? _selectedLoginIdentity;
+
+  /// 手机验证码登录流程的目标身份：发验证码与提交验证码必须使用同一身份。
+  KugouIdentity? _pendingLoginIdentity;
+
+  /// 登录页应选中的身份。
+  KugouIdentity get loginIdentity =>
+      _selectedLoginIdentity ?? _apiClient.identity;
+
+  /// 当前生效账号的身份（决定请求签名体系与可用能力）。
+  KugouIdentity get identity => _apiClient.identity;
+
+  /// 当前身份是否支持概念版专属能力（签到、概念卡片、一起听等）。
+  bool get supportsConceptOnly => _apiClient.supportsConceptOnly;
+
+  /// 登录页切换身份：清掉上一个身份尚未完成的二维码/手机登录状态。
+  ///
+  /// 只影响下一次登录选择，不会改动已登录账号的凭证（新账号登录成功前旧账号
+  /// 仍保持活跃；登录请求通过单次 identity 覆盖下发，不混用旧凭证）。
+  void setLoginIdentity(KugouIdentity value) {
+    if (loginIdentity == value) return;
+    _selectedLoginIdentity = value;
+    _pendingLoginIdentity = null;
+    _pendingLoginAccounts = [];
+    _qrKey = null;
+    _qrData = null;
+    notifyListeners();
+  }
+
   KugouSearchResult? _searchResults;
-  final ValueNotifier<HotSearchState> _hotSearch =
-      ValueNotifier(const HotSearchState());
+  final ValueNotifier<HotSearchState> _hotSearch = ValueNotifier(
+    const HotSearchState(),
+  );
   KugouRankList? _rankList;
   List<KugouSongDetail> _recommendSongs = [];
 
@@ -221,7 +255,8 @@ class KugouProvider extends ChangeNotifier {
   // （fmt='lrc' 实际是 LRC+KRC 并发双请求，重复拉取代价翻倍）。
   final Map<LyricRequestKey, KugouLyric> _lyricCache = {};
   // 共享请求的各消费者都能收到正文首包；中途加入时也能立即展示已到的正文。
-  final Map<LyricRequestKey, Set<void Function(KugouLyric)>> _lyricProgressListeners = {};
+  final Map<LyricRequestKey, Set<void Function(KugouLyric)>>
+  _lyricProgressListeners = {};
   final Map<LyricRequestKey, KugouLyric> _lyricPartialResults = {};
   final LyricRequestDeduplicator<LyricLookupResult> _lyricRequests =
       LyricRequestDeduplicator<LyricLookupResult>();
@@ -552,10 +587,7 @@ class KugouProvider extends ChangeNotifier {
       merged.add(song);
     }
     if (merged.isEmpty) return 0;
-    _homeDiscoverSongs = <KugouSongDetail>[
-      ..._homeDiscoverSongs,
-      ...merged,
-    ];
+    _homeDiscoverSongs = <KugouSongDetail>[..._homeDiscoverSongs, ...merged];
     // 游标按"并进去多少"推进，而不是按"服务端推了多少"：seen 拦掉的重复项
     // 并没有真正被消费，拿它们去填 today_play_num 会让游标跑得比实际快，
     // 越刷越深、最后连服务端也取不到东西。
@@ -627,14 +659,15 @@ class KugouProvider extends ChangeNotifier {
     final inFlight = _homeDiscoverLoadMoreFuture;
     if (inFlight != null) return inFlight;
     late final Future<List<KugouSongDetail>> request;
-    request = _fetchMoreHomeDiscover(
-      minCount: minCount,
-      maxAttempts: maxAttempts,
-    ).whenComplete(() {
-      if (identical(_homeDiscoverLoadMoreFuture, request)) {
-        _homeDiscoverLoadMoreFuture = null;
-      }
-    });
+    request =
+        _fetchMoreHomeDiscover(
+          minCount: minCount,
+          maxAttempts: maxAttempts,
+        ).whenComplete(() {
+          if (identical(_homeDiscoverLoadMoreFuture, request)) {
+            _homeDiscoverLoadMoreFuture = null;
+          }
+        });
     _homeDiscoverLoadMoreFuture = request;
     return request;
   }
@@ -689,8 +722,7 @@ class KugouProvider extends ChangeNotifier {
       // 与补货的增量路径，不该把整页的 loading 指示器点亮），所以不能指望那对
       // 边沿通知顺带把新批次推给 UI。不通知的话详情页会一直停在 _hasMore 翻转
       // 之后的旧列表上——数据到了、画面没动。
-      if (fresh.isNotEmpty ||
-          previousFailure != _homeDiscoverLastLoadFailed) {
+      if (fresh.isNotEmpty || previousFailure != _homeDiscoverLastLoadFailed) {
         notifyListeners();
       }
     }
@@ -946,8 +978,10 @@ class KugouProvider extends ChangeNotifier {
     try {
       final boards = await _apiClient.getHotSearch();
       if (boards.isEmpty) {
-        _hotSearch.value =
-            const HotSearchState(status: HotSearchStatus.failed, error: '暂无热搜数据');
+        _hotSearch.value = const HotSearchState(
+          status: HotSearchStatus.failed,
+          error: '暂无热搜数据',
+        );
       } else {
         _hotSearch.value = HotSearchState(
           status: HotSearchStatus.ready,
@@ -955,8 +989,10 @@ class KugouProvider extends ChangeNotifier {
         );
       }
     } catch (e) {
-      _hotSearch.value =
-          HotSearchState(status: HotSearchStatus.failed, error: e.toString());
+      _hotSearch.value = HotSearchState(
+        status: HotSearchStatus.failed,
+        error: e.toString(),
+      );
     }
   }
 
@@ -1069,15 +1105,19 @@ class KugouProvider extends ChangeNotifier {
     void deliverProgress(KugouLyric lyric) {
       if (!receivedFirst) {
         receivedFirst = true;
-        debugPrint('[LyricTiming] first=${clock.elapsedMilliseconds}ms track=$trackKey');
+        debugPrint(
+          '[LyricTiming] first=${clock.elapsedMilliseconds}ms track=$trackKey',
+        );
       }
-      if (_lyricRequestGeneration == requestGeneration && _lyricSongId == trackKey) {
+      if (_lyricRequestGeneration == requestGeneration &&
+          _lyricSongId == trackKey) {
         _lyric = lyric;
         _error = null;
         notifyListeners();
       }
       onProgress?.call(lyric);
     }
+
     _lyricSongId = trackKey;
 
     // 正向 LRU 命中：回填 provider 状态后直接返回，不发网络请求。
@@ -1114,7 +1154,9 @@ class KugouProvider extends ChangeNotifier {
     _lyricSongId = trackKey;
     notifyListeners();
     try {
-      _lyricProgressListeners.putIfAbsent(requestKey, () => {}).add(deliverProgress);
+      _lyricProgressListeners
+          .putIfAbsent(requestKey, () => {})
+          .add(deliverProgress);
       final partial = _lyricPartialResults[requestKey];
       if (partial != null) deliverProgress(partial);
       // Task 15：默认 fmt='lrc' 时，API 客户端会并发发起 LRC + KRC 两个请求，
@@ -1143,8 +1185,9 @@ class KugouProvider extends ChangeNotifier {
           candidate: selectedCandidate,
           onProgress: (lyric) {
             _lyricPartialResults[requestKey] = lyric;
-            for (final listener in _lyricProgressListeners[requestKey]?.toList() ??
-                <void Function(KugouLyric)>[]) {
+            for (final listener
+                in _lyricProgressListeners[requestKey]?.toList() ??
+                    <void Function(KugouLyric)>[]) {
               listener(lyric);
             }
           },
@@ -1193,7 +1236,9 @@ class KugouProvider extends ChangeNotifier {
         _lyricProgressListeners.remove(requestKey);
         _lyricPartialResults.remove(requestKey);
       }
-      debugPrint('[LyricTiming] complete=${clock.elapsedMilliseconds}ms track=$trackKey');
+      debugPrint(
+        '[LyricTiming] complete=${clock.elapsedMilliseconds}ms track=$trackKey',
+      );
       _endLoading();
     }
   }
@@ -1279,10 +1324,7 @@ class KugouProvider extends ChangeNotifier {
   Future<KugouLyric?> previewLyricCandidate(LyricCandidate candidate) async {
     if (!candidate.isUsable) return null;
     try {
-      final result = await _apiClient.getLyricResult(
-        '',
-        candidate: candidate,
-      );
+      final result = await _apiClient.getLyricResult('', candidate: candidate);
       return result.lyric;
     } catch (_) {
       return null;
@@ -1325,9 +1367,7 @@ class KugouProvider extends ChangeNotifier {
     _lyricCandidateCache.removeWhere(
       (key, _) => key.startsWith('${identity.trim()}|'),
     );
-    _lyricPartialResults.removeWhere(
-      (key, _) => key.identity == normalized,
-    );
+    _lyricPartialResults.removeWhere((key, _) => key.identity == normalized);
   }
 
   Future<void> getPlaylistDetail(String ids) async {
@@ -1672,14 +1712,22 @@ class KugouProvider extends ChangeNotifier {
 
   Future<void> generateQrCode() async {
     try {
-      final qrKey = await _apiClient.getLoginQrKey();
+      final targetIdentity = loginIdentity;
+      final qrKey = await _apiClient.getLoginQrKey(identity: targetIdentity);
+      // 身份在请求在途期间被切换：丢弃旧身份的二维码，避免页面拿 A 身份的
+      // 二维码去轮询 B 身份。
+      if (loginIdentity != targetIdentity) return;
       if (qrKey == null || qrKey.qrcode == null) {
         debugPrint('[LOGIN] getLoginQrKey returned null');
         return;
       }
       _qrKey = qrKey;
       notifyListeners();
-      final qrData = await _apiClient.createLoginQr(qrKey.qrcode!);
+      final qrData = await _apiClient.createLoginQr(
+        qrKey.qrcode!,
+        identity: targetIdentity,
+      );
+      if (loginIdentity != targetIdentity) return;
       if (qrData != null) {
         _qrData = qrData;
         notifyListeners();
@@ -1694,7 +1742,12 @@ class KugouProvider extends ChangeNotifier {
   Future<int?> checkQrCode() async {
     if (_qrKey == null || _qrKey?.qrcode == null) return null;
     try {
-      final result = await _apiClient.checkLoginQr(_qrKey!.qrcode!);
+      final targetIdentity = loginIdentity;
+      final result = await _apiClient.checkLoginQr(
+        _qrKey!.qrcode!,
+        identity: targetIdentity,
+      );
+      if (loginIdentity != targetIdentity) return null;
       if (result == null) return null;
       if (result.status == 4 && result.token != null && result.userid != null) {
         // 登录新用户前，清除旧用户的头像缓存
@@ -1703,14 +1756,19 @@ class KugouProvider extends ChangeNotifier {
           result.token!,
           result.userid!,
           vipToken: result.vipToken,
+          identity: targetIdentity,
         );
+        _selectedLoginIdentity = targetIdentity;
         _isLoggedIn = true;
         notifyListeners();
         // 登录结果先交给页面，资料加载不阻塞扫码成功后的返回。
         unawaited(refreshUserInfo());
-        // 扫码登录成功后延时自动签到（与第三方登录同口径；见
-        // _schedulePostLoginSignIn 的说明）。
-        _schedulePostLoginSignIn();
+        // 只有概念版身份支持双签到；标准版会话不得调用 /youth/*（内核 403）。
+        if (targetIdentity.conceptOnlyEnabled) {
+          _schedulePostLoginSignIn();
+        } else {
+          _cancelPendingSignIn();
+        }
       } else if (result.status == 4) {
         _error = '登录响应缺少凭证，请刷新二维码重试';
         notifyListeners();
@@ -1724,162 +1782,28 @@ class KugouProvider extends ChangeNotifier {
     }
   }
 
-  // ==================== 微信 / QQ 扫码登录 ====================
-
-  /// 生成微信扫码登录会话（uuid + 二维码图片）。
-  /// 失败时写 [error] 并返回 null。
-  Future<KugouWxQrSession?> createWxLoginQr() async {
-    try {
-      final res = await _apiClient.createLoginWx();
-      final session = KugouWxQrSession.fromJson(res);
-      if (session == null || !session.hasImage) {
-        _error = '生成微信二维码失败';
-        notifyListeners();
-        return null;
-      }
-      return session;
-    } catch (e) {
-      _error = '生成微信二维码失败';
-      notifyListeners();
-      debugPrint('[LOGIN] createWxLoginQr error: $e');
-      return null;
-    }
-  }
-
-  /// 轮询微信扫码状态。
-  ///
-  /// 上游 `wx_errcode`：408 等待 / 404 已扫码 / 403 拒绝 / 402 过期 /
-  /// 405 成功（带 `wx_code`，内部直接换酷狗 token 后返回 [WxScanKind.success]）。
-  Future<WxScanResult> checkWxLogin(String uuid) async {
-    if (uuid.isEmpty) {
-      return const WxScanResult(WxScanKind.error, message: '微信登录会话缺失');
-    }
-    Map<String, dynamic>? res;
-    try {
-      res = await _apiClient.checkLoginWx(uuid);
-    } catch (e) {
-      return const WxScanResult(WxScanKind.error, message: '微信登录状态检查失败，请重试');
-    }
-    if (res == null) {
-      return const WxScanResult(WxScanKind.error, message: '微信登录状态检查失败，请重试');
-    }
-    final code = _parseScanCode(res['wx_errcode'] ?? res['status']);
-    switch (code) {
-      case 405:
-        final wxCode = res['wx_code']?.toString();
-        if (wxCode == null || wxCode.isEmpty) {
-          return const WxScanResult(WxScanKind.error, message: '微信授权信息缺失，请重试');
-        }
-        return _exchangeOpenplat(wxCode);
-      case 404:
-        return const WxScanResult(WxScanKind.scanned, message: '已扫描，请在手机上确认');
-      case 403:
-        return const WxScanResult(WxScanKind.rejected, message: '已拒绝登录');
-      case 402:
-        return const WxScanResult(WxScanKind.expired, message: '二维码已过期，请刷新重试');
-      case 408:
-        return const WxScanResult(WxScanKind.waiting, message: '等待扫描...');
-      default:
-        // 上游偶发返回空对象/未知码，按「继续等待」处理，避免误判为失败。
-        return const WxScanResult(WxScanKind.waiting, message: '等待扫描...');
-    }
-  }
-
-  /// 生成 QQ 扫码登录会话（二维码 JPEG + 6 个会话字段）。
-  Future<KugouQqQrSession?> createQqLoginQr() async {
-    try {
-      final res = await _apiClient.createLoginQqQr();
-      final session = KugouQqQrSession.fromJson(res);
-      if (session == null) {
-        _error = _qqCreateErrorText(res);
-        notifyListeners();
-        return null;
-      }
-      return session;
-    } catch (e) {
-      _error = '生成 QQ 二维码失败';
-      notifyListeners();
-      debugPrint('[LOGIN] createQqLoginQr error: $e');
-      return null;
-    }
-  }
-
-  /// 轮询 QQ 扫码状态。
-  ///
-  /// 上游 `status`：`wait` / `scanned` / `expired` / `blocked`（风控拦截）/
-  /// `error`；登录成功时 Rust 直接返回 `/login/openplat` 的
-  /// `{status:1, data:{token,userid,vip_token}}`，这里转换为
-  /// [QqScanKind.success]。
-  Future<QqScanResult> checkQqLogin(KugouQqQrSession session) async {
-    Map<String, dynamic>? res;
-    try {
-      res = await _apiClient.checkLoginQqQr(session.toQuery());
-    } catch (e) {
-      return const QqScanResult(QqScanKind.error, message: 'QQ 登录状态检查失败，请重试');
-    }
-    if (res == null) {
-      return const QqScanResult(QqScanKind.error, message: 'QQ 登录状态检查失败，请重试');
-    }
-    // 登录成功：Rust 透传 openplat 的响应（status 为数字 1 + data.token）
-    if (res['status'] == 1) {
-      final data = res['data'] as Map?;
-      final token = data?['token']?.toString();
-      final userid = data?['userid']?.toString();
-      if (token != null && token.isNotEmpty && userid != null && userid.isNotEmpty) {
-        return QqScanResult(
-          QqScanKind.success,
-          token: token,
-          userid: userid,
-          vipToken: data?['vip_token']?.toString(),
-        );
-      }
-      return QqScanResult(
-        QqScanKind.error,
-        message: res['error_msg']?.toString() ?? res['msg']?.toString() ?? 'QQ 登录失败',
-      );
-    }
-    final status = res['status']?.toString() ?? '';
-    final msg = res['msg']?.toString();
-    switch (status) {
-      case 'wait':
-        return QqScanResult(QqScanKind.waiting, message: msg ?? '等待 QQ 扫码...');
-      case 'scanned':
-        return QqScanResult(
-          QqScanKind.scanned,
-          message: msg ?? '已扫码，请在 QQ 中确认',
-        );
-      case 'expired':
-        return QqScanResult(
-          QqScanKind.expired,
-          message: msg ?? '二维码已失效，请重新生成',
-        );
-      case 'blocked':
-        return QqScanResult(
-          QqScanKind.blocked,
-          message: msg ?? 'QQ 扫码接口暂时不可用，请改用微信或酷狗扫码',
-        );
-      default:
-        return QqScanResult(
-          QqScanKind.error,
-          message: msg ?? 'QQ 扫码状态异常，请重新加载',
-        );
-    }
-  }
-
-  /// 第三方（微信 / QQ）扫码成功后的统一收尾：落凭证 → 清账号级缓存 → 拉资料。
+  /// 登录成功后的统一收尾（手机验证码 / 多账号二次登录）：落凭证 → 清账号级缓存 → 拉资料。
   Future<bool> completeThirdPartyLogin({
     required String token,
     required String userid,
     String? vipToken,
+    KugouIdentity? identity,
   }) async {
     if (token.isEmpty || userid.isEmpty) {
       _error = '登录响应缺少凭证，请重试';
       notifyListeners();
       return false;
     }
+    final targetIdentity = identity ?? loginIdentity;
     try {
       await _clearAvatarCacheIfUserChanged(userid);
-      await _apiClient.setLoginCookies(token, userid, vipToken: vipToken);
+      await _apiClient.setLoginCookies(
+        token,
+        userid,
+        vipToken: vipToken,
+        identity: targetIdentity,
+      );
+      _selectedLoginIdentity = targetIdentity;
     } catch (e) {
       _error = '登录凭证保存失败，请重试';
       notifyListeners();
@@ -1897,57 +1821,16 @@ class KugouProvider extends ChangeNotifier {
     _qrData = null;
     notifyListeners();
     await _fetchUserInfo();
-    // 登录成功后延时自动签到：用户「先开着 App、后来才登录」时全程不会签到，
-    // 没有畅听会员会导致听歌被拦。
-    _schedulePostLoginSignIn();
-    debugPrint('✅ [Account] 第三方扫码登录成功: $userid');
+    // 登录成功后延时自动签到：仅概念版身份支持；标准版调用概念版专属端点会
+    // 被内核直接 403 拒绝，因此不调度。
+    if (targetIdentity.conceptOnlyEnabled) {
+      _schedulePostLoginSignIn();
+    } else {
+      _cancelPendingSignIn();
+    }
+    debugPrint('✅ [Account] 登录成功: $userid');
     notifyListeners();
     return true;
-  }
-
-  /// `openplat`（微信 code → 酷狗 token）包装，供 [checkWxLogin] 的 405 分支复用。
-  Future<WxScanResult> _exchangeOpenplat(String code) async {
-    Map<String, dynamic>? loginRes;
-    try {
-      loginRes = await _apiClient.loginByOpenplat(code);
-    } catch (e) {
-      return const WxScanResult(WxScanKind.error, message: '微信登录失败，请重试');
-    }
-    if (loginRes == null) {
-      return const WxScanResult(WxScanKind.error, message: '微信登录失败，请重试');
-    }
-    final data = loginRes['data'] as Map?;
-    final token = data?['token']?.toString();
-    final userid = data?['userid']?.toString();
-    if (loginRes['status'] == 1 && token != null && userid != null) {
-      return WxScanResult(
-        WxScanKind.success,
-        token: token,
-        userid: userid,
-        vipToken: data?['vip_token']?.toString(),
-      );
-    }
-    return WxScanResult(
-      WxScanKind.error,
-      message:
-          loginRes['error_msg']?.toString() ??
-          loginRes['msg']?.toString() ??
-          '微信登录失败，请重试',
-    );
-  }
-
-  /// 上游把错误码时而给数字时而给字符串，统一转 int（解析不了 → -1）。
-  int _parseScanCode(dynamic v) {
-    if (v is int) return v;
-    if (v is double) return v.toInt();
-    if (v == null) return -1;
-    return int.tryParse(v.toString()) ?? -1;
-  }
-
-  String _qqCreateErrorText(Map<String, dynamic>? res) {
-    final msg = res?['msg'];
-    if (msg is String && msg.isNotEmpty) return '生成 QQ 二维码失败：$msg';
-    return '生成 QQ 二维码失败';
   }
 
   // 发送手机验证码
@@ -1958,7 +1841,12 @@ class KugouProvider extends ChangeNotifier {
       return false;
     }
     try {
-      final res = await _apiClient.sendLoginCaptcha(mobile);
+      final targetIdentity = loginIdentity;
+      _pendingLoginIdentity = targetIdentity;
+      final res = await _apiClient.sendLoginCaptcha(
+        mobile,
+        identity: targetIdentity,
+      );
       // 成功: status=1
       if (res?['status'] == 1) return true;
       _error = res?['error_msg']?.toString() ?? '发送验证码失败';
@@ -1975,14 +1863,19 @@ class KugouProvider extends ChangeNotifier {
   // 时需用户选择，见 pendingLoginAccounts）
   Future<PhoneLoginResult> loginByPhone(String mobile, String code) async {
     try {
-      final res = await _apiClient.loginByCellphone(mobile, code);
+      final targetIdentity = _pendingLoginIdentity ?? loginIdentity;
+      final res = await _apiClient.loginByCellphone(
+        mobile,
+        code,
+        identity: targetIdentity,
+      );
       final data = res?['data'] as Map?;
       final token = data?['token']?.toString();
       final userid = data?['userid']?.toString();
 
       // 单账号：直接登录成功
       if (res?['status'] == 1 && token != null && userid != null) {
-        await _completePhoneLogin(data);
+        await _completePhoneLogin(data, identity: targetIdentity);
         return const PhoneLoginResult(PhoneLoginStatus.success);
       }
 
@@ -2013,17 +1906,19 @@ class KugouProvider extends ChangeNotifier {
     String userid,
   ) async {
     try {
+      final targetIdentity = _pendingLoginIdentity ?? loginIdentity;
       final res = await _apiClient.loginByCellphone(
         mobile,
         code,
         userid: userid,
+        identity: targetIdentity,
       );
       if (res?['status'] == 1) {
         final data = res?['data'] as Map?;
         final token = data?['token']?.toString();
         final uid = data?['userid']?.toString();
         if (token != null && uid != null) {
-          await _completePhoneLogin(data);
+          await _completePhoneLogin(data, identity: targetIdentity);
           return true;
         }
       }
@@ -2038,19 +1933,22 @@ class KugouProvider extends ChangeNotifier {
   }
 
   /// 手机验证码登录成功后的公共收尾：清头像缓存 → 保存凭证 → 拉取用户信息。
-  Future<void> _completePhoneLogin(Map? data) async {
+  Future<void> _completePhoneLogin(Map? data, {KugouIdentity? identity}) async {
     final token = data?['token']?.toString();
     final userid = data?['userid']?.toString();
     final vipToken = data?['vip_token']?.toString();
     if (token == null || userid == null) return;
 
     _pendingLoginAccounts = [];
-    // 凭证落盘、清账号级缓存、拉资料的收尾与第三方扫码登录完全一致，
+    final targetIdentity = identity ?? _pendingLoginIdentity ?? loginIdentity;
+    _pendingLoginIdentity = null;
+    // 凭证落盘、清账号级缓存、拉资料的收尾与手动/其他登录入口完全一致，
     // 统一走 completeThirdPartyLogin，避免两条路径慢慢漂移。
     final ok = await completeThirdPartyLogin(
       token: token,
       userid: userid,
       vipToken: vipToken,
+      identity: targetIdentity,
     );
     if (ok) {
       debugPrint('✅ [Account] 登录新账号: $userid, userInfo=${_userInfo?.nickname}');
@@ -2086,6 +1984,7 @@ class KugouProvider extends ChangeNotifier {
           userInfo.userid ?? _apiClient.userid ?? '',
           nickname: userInfo.nickname,
           avatar: userInfo.avatar,
+          identity: _apiClient.identity,
         );
         notifyListeners();
       }
@@ -2208,8 +2107,11 @@ class KugouProvider extends ChangeNotifier {
   KugouAccount? get currentAccount {
     final uid = userid;
     if (uid == null) return null;
+    final activeIdentity = _apiClient.identity;
     for (final account in savedAccounts) {
-      if (account.userid == uid) return account;
+      if (account.userid == uid && account.identity == activeIdentity) {
+        return account;
+      }
     }
     return null;
   }
@@ -2223,7 +2125,7 @@ class KugouProvider extends ChangeNotifier {
     if (expired != true) return false;
 
     final uid = _apiClient.userid!;
-    await _apiClient.markAccountExpired(uid);
+    await _apiClient.markAccountExpired(uid, identity: _apiClient.identity);
     debugPrint('⚠️ [Account] 后台检查发现账号 $uid 登录已过期');
     notifyListeners();
     return true;
@@ -2231,9 +2133,16 @@ class KugouProvider extends ChangeNotifier {
 
   /// 切换到指定账号：切换内存凭证 + 检查登录态是否过期 + 重载该账号的用户信息与签到日历。
   /// 返回切换结果（[SwitchAccountResult.tokenExpired] 表示凭证已切换但登录已过期）。
-  Future<SwitchAccountResult> switchAccount(String userid) async {
-    final ok = await _apiClient.switchToUser(userid);
+  Future<SwitchAccountResult> switchAccount(
+    String userid, {
+    KugouIdentity? identity,
+  }) async {
+    final ok = await _apiClient.switchToUser(userid, identity: identity);
     if (!ok) return SwitchAccountResult.noCredentials;
+    final targetIdentity = _apiClient.identity;
+    // 切号后登录页默认跟随当前账号的身份；不要再沿用上一个账号的选择。
+    _selectedLoginIdentity = null;
+    _pendingLoginIdentity = null;
 
     // 切号后旧账号的待执行签到必须作废，否则会拿新账号的凭证给「上一个账号」
     // 的定时任务签到（或直接给旧账号补签）。
@@ -2267,22 +2176,28 @@ class KugouProvider extends ChangeNotifier {
       // 过期时仍在账号列表标记「登录已过期」，由 UI 引导重新登录/删除。
       final valid = await _apiClient.checkTokenValid();
       if (!valid) {
-        await _apiClient.markAccountExpired(userid);
+        await _apiClient.markAccountExpired(userid, identity: targetIdentity);
         debugPrint('⚠️ [Account] 账号 $userid 登录已过期');
         notifyListeners();
         return SwitchAccountResult.tokenExpired;
       }
       await _fetchUserInfo();
-      // 会员到期时间与签到日历按账号隔离：切换后必须立即重载新账号的数据，
-      // 否则「我的」页面会员卡片仍显示上一账号的信息（且 _vipInfo 已被清空）。
+      // 会员到期时间按账号隔离：切换后必须立即重载新账号的数据，否则「我的」
+      // 页面会员卡片仍显示上一账号的信息（且 _vipInfo 已被清空）。
       await getVipDetail();
       await getGradeInfo();
-      await _loadLocalSignedDays();
-      // 切换账号同样是「进入一个已登录账号」，必须补签到：此前这里只做了
-      // _cancelPendingSignIn（取消上一个账号的任务），却从未为**新账号**调度，
-      // 于是多账号用户在账号间切换时，切过去的那个号永远签不上到
-      // （2026-11-28 真机：12:22:25 切到 884062510 后几分钟仍无任何签到请求）。
-      _schedulePostLoginSignIn();
+      if (targetIdentity.conceptOnlyEnabled) {
+        await _loadLocalSignedDays();
+        // 切换账号同样是「进入一个已登录账号」，必须补签到：此前这里只做了
+        // _cancelPendingSignIn（取消上一个账号的任务），却从未为**新账号**调度，
+        // 于是多账号用户在账号间切换时，切过去的那个号永远签不上到
+        // （2026-11-28 真机：12:22:25 切到 884062510 后几分钟仍无任何签到请求）。
+        _schedulePostLoginSignIn();
+      } else {
+        // 标准版身份停用概念版双签到（/youth/* 在 standard 下由内核 403 门控）。
+        _cancelPendingSignIn();
+        _localSignedDays.clear();
+      }
     }
 
     debugPrint('✅ [Account] 已切换到账号: $userid');
@@ -2292,9 +2207,11 @@ class KugouProvider extends ChangeNotifier {
 
   /// 删除指定账号。若删除的是当前账号，自动切换到最近登录的其他账号；
   /// 无其他账号时回到未登录态。
-  Future<void> removeAccount(String userid) async {
-    final wasCurrent = userid == _apiClient.userid;
-    await _apiClient.removeAccount(userid);
+  Future<void> removeAccount(String userid, {KugouIdentity? identity}) async {
+    final wasCurrent =
+        userid == _apiClient.userid &&
+        (identity == null || identity == _apiClient.identity);
+    await _apiClient.removeAccount(userid, identity: identity);
 
     if (wasCurrent) {
       // 删掉的正是当前账号：待执行的自动签到作废（详见 logout 同处说明）。
@@ -2316,11 +2233,15 @@ class KugouProvider extends ChangeNotifier {
       if (remaining.isNotEmpty) {
         // 自动切换到最近登录的其他账号
         _isLoggedIn = false;
-        await switchAccount(remaining.first.userid);
+        await switchAccount(
+          remaining.first.userid,
+          identity: remaining.first.identity,
+        );
         notifyListeners();
         return;
       }
       _isLoggedIn = false;
+      _selectedLoginIdentity = null;
       await _loadLocalSignedDays();
       _clearAvatarCache();
     }
@@ -2396,7 +2317,7 @@ class KugouProvider extends ChangeNotifier {
 
   /// 必须调度「登录后自动签到」的全部收敛点（供回归测试锁定）。
   ///
-  /// 登录入口有 5 条（App 扫码 / 手机验证码 / 多账号二次登录 / 微信 / QQ），
+  /// 登录入口有 3 条（App 扫码 / 手机验证码 / 多账号二次登录），
   /// 但只有两个登录收敛点 `completeThirdPartyLogin` 与 `checkQrCode`；切号走
   /// `switchAccount`。这三处任一漏掉调度，就会有整条路径签不上到——2026-11-28
   /// 真机事故正是 `switchAccount` 只取消、不调度导致多账号切换后永远没签到。
@@ -2413,6 +2334,9 @@ class KugouProvider extends ChangeNotifier {
   /// 这里补上登录后的入口（issue #253 后续反馈）。
   void _schedulePostLoginSignIn() {
     _postLoginSignInTimer?.cancel();
+    _postLoginSignInTimer = null;
+    // 标准版会话下 /youth/*（含签到会员）由内核直接 403 门控，不发起请求。
+    if (!_apiClient.supportsConceptOnly) return;
     _postLoginSignInTimer = Timer(kPostLoginSignInDelay, () {
       _postLoginSignInTimer = null;
       // 延时期间可能已登出/切号：只对「仍在登录态」执行，避免给已注销的账号签到。
@@ -2432,6 +2356,7 @@ class KugouProvider extends ChangeNotifier {
   /// 登录后自动调用，若今天已签到则跳过。
   Future<void> autoReceiveVipIfNeeded() async {
     if (!_isLoggedIn) return;
+    if (!_apiClient.supportsConceptOnly) return;
 
     final settingsRepo = SettingsRepository();
     final autoReceive = await settingsRepo.getAutoReceiveVip();
@@ -2500,7 +2425,8 @@ class KugouProvider extends ChangeNotifier {
                 upgradeCode == 20030 ||
                 upgradeCode == 131001 ||
                 upgradeCode == 297002 ||
-                (upgradeMsg.isNotEmpty && _containsUpgradeDoneHint(upgradeMsg)));
+                (upgradeMsg.isNotEmpty &&
+                    _containsUpgradeDoneHint(upgradeMsg)));
         if (upgradeOk) _todayUpgradedToConcept = true;
       } catch (_) {}
 
@@ -2551,6 +2477,9 @@ class KugouProvider extends ChangeNotifier {
   Future<(bool, String)> manualSignIn() async {
     if (_manualSignInRunning) return (false, '请求进行中');
     if (!_isLoggedIn) return (false, '请先登录');
+    if (!_apiClient.supportsConceptOnly) {
+      return (false, '标准版账号暂不支持签到会员（概念版专属能力）');
+    }
     _manualSignInRunning = true;
     notifyListeners();
     try {
@@ -2850,6 +2779,9 @@ class KugouProvider extends ChangeNotifier {
   Future<(bool, String)> listenSongClaim() async {
     if (_listenClaimRunning) return (false, '请求进行中');
     if (!_isLoggedIn) return (false, '请先登录');
+    if (!_apiClient.supportsConceptOnly) {
+      return (false, '标准版账号暂不支持听歌领取会员（概念版专属能力）');
+    }
     _listenClaimRunning = true;
     notifyListeners();
     try {
@@ -2872,6 +2804,9 @@ class KugouProvider extends ChangeNotifier {
   Future<(bool, String)> claimAdVip() async {
     if (_adClaimRunning) return (false, '请求进行中');
     if (!_isLoggedIn) return (false, '请先登录');
+    if (!_apiClient.supportsConceptOnly) {
+      return (false, '标准版账号暂不支持广告领取会员（概念版专属能力）');
+    }
     _adClaimRunning = true;
     notifyListeners();
     var success = 0;
@@ -2972,7 +2907,8 @@ class KugouProvider extends ChangeNotifier {
           if (requestGeneration != _rankSongsRequestGeneration) break;
           if (songs == null) {
             failed = true;
-            if (all.isEmpty && requestGeneration == _rankSongsRequestGeneration) {
+            if (all.isEmpty &&
+                requestGeneration == _rankSongsRequestGeneration) {
               _error = '获取排行榜歌曲失败';
             }
             break;
@@ -3309,10 +3245,7 @@ class KugouProvider extends ChangeNotifier {
       merged.add(song);
     }
     if (merged.isEmpty) return merged;
-    _newSongs = <KugouSongDetail>[
-      ..._newSongs,
-      ...merged,
-    ];
+    _newSongs = <KugouSongDetail>[..._newSongs, ...merged];
     return merged;
   }
 
@@ -3323,6 +3256,12 @@ class KugouProvider extends ChangeNotifier {
   /// 纪律与标准版新歌榜一致：空结果不写 `conceptNewSong` 时间戳，避免 TTL 内
   /// 直接跳过取数只留一个空区块。
   Future<void> getConceptNewSongs({bool forceRefresh = false}) async {
+    // 概念版专属批次流；标准版会话内核直接 403，不发起请求也不弹错误。
+    if (!_apiClient.supportsConceptOnly) {
+      _conceptNewSongs = [];
+      _conceptNewsongHasMore = false;
+      return;
+    }
     if (!forceRefresh && _isDataFresh('conceptNewSong')) return;
     _beginLoading();
     _error = null;
@@ -3363,6 +3302,7 @@ class KugouProvider extends ChangeNotifier {
   /// 本地再按 albumAudioId/hash 二次去重。异常不翻转 [_conceptNewsongHasMore]，
   /// 下次滑动还会再试（与 [fetchMoreNewSongs] 同一条纪律）。
   Future<List<KugouSongDetail>> fetchMoreConceptNewSongs() async {
+    if (!_apiClient.supportsConceptOnly) return const [];
     if (_conceptNewsongLoadingMore || !_conceptNewsongHasMore) return const [];
     _conceptNewsongLoadingMore = true;
     final fresh = <KugouSongDetail>[];
@@ -3410,10 +3350,7 @@ class KugouProvider extends ChangeNotifier {
       merged.add(song);
     }
     if (merged.isEmpty) return merged;
-    _conceptNewSongs = <KugouSongDetail>[
-      ..._conceptNewSongs,
-      ...merged,
-    ];
+    _conceptNewSongs = <KugouSongDetail>[..._conceptNewSongs, ...merged];
     return merged;
   }
 
@@ -3423,6 +3360,11 @@ class KugouProvider extends ChangeNotifier {
   ///
   /// 空卡片流不写 `discoverCards` 时间戳；单卡解析异常在模型层已容错，不会抛到这里。
   Future<void> getDiscoverCards({bool forceRefresh = false}) async {
+    if (!_apiClient.supportsConceptOnly) {
+      _discoverCards = [];
+      _discoverCardsLoading = false;
+      return;
+    }
     if (!forceRefresh && _isDataFresh('discoverCards')) return;
     _discoverCardsLoading = true;
     _error = null;
@@ -3483,6 +3425,7 @@ class KugouProvider extends ChangeNotifier {
   }
 
   Future<void> getVipMonthRecord() async {
+    if (!_apiClient.supportsConceptOnly) return;
     try {
       // 传入当前年月，否则接口默认返回最早月份（如 4 月）的记录，导致当月打卡不显示
       final now = DateTime.now();
@@ -3508,6 +3451,7 @@ class KugouProvider extends ChangeNotifier {
   // ==================== Youth (频道) ====================
 
   Future<void> getYouthChannels() async {
+    if (!_apiClient.supportsConceptOnly) return;
     try {
       final r = await _apiClient.getYouthChannels();
       if (r != null) {
@@ -3736,7 +3680,9 @@ class KugouProvider extends ChangeNotifier {
       final r = await _apiClient.getLongaudioSearch(keyword);
       if (r == null) {
         // ignore: avoid_print
-        debugPrint('[AudiobookSearch] getLongaudioSearch 返回 null, keyword=$keyword');
+        debugPrint(
+          '[AudiobookSearch] getLongaudioSearch 返回 null, keyword=$keyword',
+        );
         return const [];
       }
       final data = r['data'];

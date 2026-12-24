@@ -4,12 +4,14 @@ import '../../widgets/glass/glass_sheet.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
+import 'package:material_ui/material_ui.dart'
+    hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 import '../../providers/favorites_provider.dart';
 import '../../providers/kugou_provider.dart';
 import '../player/car_mode_panel.dart';
+import '../../services/kugou_api/kugou_identity.dart';
 import '../../services/kugou_api/kugou_models.dart';
 
 class LoginPage extends StatefulWidget {
@@ -25,7 +27,7 @@ class _LoginPageState extends State<LoginPage>
   bool _pollInFlight = false;
   String _statusText = '正在生成二维码...';
 
-  /// 0=酷狗扫码 1=手机 2=微信 3=QQ
+  /// 0=酷狗扫码 1=手机验证码
   int _tabIndex = 0;
 
   /// 二维码会话代次：切 Tab / 刷新时自增，迟到的异步响应据此丢弃。
@@ -39,10 +41,6 @@ class _LoginPageState extends State<LoginPage>
   bool _loggingIn = false;
   int _countdown = 0;
   Timer? _countdownTimer;
-
-  // 微信 / QQ 扫码会话
-  KugouWxQrSession? _wxSession;
-  KugouQqQrSession? _qqSession;
 
   @override
   void initState() {
@@ -77,8 +75,6 @@ class _LoginPageState extends State<LoginPage>
       _tabIndex = idx;
       _phoneCtrl.clear();
       _codeCtrl.clear();
-      _wxSession = null;
-      _qqSession = null;
     });
     _initLogin();
   }
@@ -90,15 +86,38 @@ class _LoginPageState extends State<LoginPage>
     _pollInFlight = false;
   }
 
+  /// 切换登录身份（概念版 lite / 标准版 standard）。
+  ///
+  /// 两套身份的 token 不可互换：切换后必须丢弃旧身份的二维码、验证码倒计时
+  /// 与未完成的多账号选择，并重新走目标身份的登录流程。请求在途（发验证码/
+  /// 提交登录）时忽略切换，避免响应回来落到错误身份上。
+  Future<void> _switchLoginIdentity(KugouIdentity identity) async {
+    if (_loggingIn || _sendingCode) return;
+    final kugou = context.read<KugouProvider>();
+    if (kugou.loginIdentity == identity) return;
+    _stopPolling();
+    _qrGeneration++;
+    _countdownTimer?.cancel();
+    _countdown = 0;
+    kugou.setLoginIdentity(identity);
+    if (!mounted) return;
+    setState(() {
+      _phoneCtrl.clear();
+      _codeCtrl.clear();
+      _statusText = _tabIndex == 0
+          ? (identity.conceptOnlyEnabled
+                ? '正在生成概念版登录二维码...'
+                : '正在生成标准版登录二维码...')
+          : '请输入手机号获取验证码';
+    });
+    await _initLogin();
+  }
+
   Future<void> _initLogin() async {
     final generation = _qrGeneration;
     switch (_tabIndex) {
       case 0:
         await _initKugouQr(generation);
-      case 2:
-        await _initWxLogin(generation);
-      case 3:
-        await _initQqLogin(generation);
       default:
         if (!mounted) return;
         setState(() {
@@ -109,51 +128,20 @@ class _LoginPageState extends State<LoginPage>
 
   Future<void> _initKugouQr(int generation) async {
     final kugouProvider = context.read<KugouProvider>();
+    final targetIdentity = kugouProvider.loginIdentity;
     await kugouProvider.generateQrCode();
     if (!mounted || generation != _qrGeneration || _tabIndex != 0) return;
     setState(() {
-      _statusText = '请使用酷狗音乐 App 扫码登录';
+      _statusText = targetIdentity.conceptOnlyEnabled
+          ? '请使用酷狗音乐 App 扫码登录（概念版）'
+          : '请使用酷狗音乐 App 扫码登录（标准版）';
     });
     _startKugouCheck(generation);
   }
 
-  Future<void> _initWxLogin(int generation) async {
-    final kugouProvider = context.read<KugouProvider>();
-    if (!mounted || generation != _qrGeneration) return;
-    setState(() {
-      _statusText = '正在生成微信二维码...';
-    });
-    final session = await kugouProvider.createWxLoginQr();
-    if (!mounted || generation != _qrGeneration || _tabIndex != 2) return;
-    setState(() {
-      _wxSession = session;
-      _statusText = session == null
-          ? (kugouProvider.error ?? '生成微信二维码失败')
-          : '请使用微信扫一扫';
-    });
-    if (session != null) _startWxCheck(generation, session);
-  }
-
-  Future<void> _initQqLogin(int generation) async {
-    final kugouProvider = context.read<KugouProvider>();
-    if (!mounted || generation != _qrGeneration) return;
-    setState(() {
-      _statusText = '正在生成 QQ 二维码...';
-    });
-    final session = await kugouProvider.createQqLoginQr();
-    if (!mounted || generation != _qrGeneration || _tabIndex != 3) return;
-    setState(() {
-      _qqSession = session;
-      _statusText = session == null
-          ? (kugouProvider.error ?? '生成 QQ 二维码失败')
-          : '请使用手机 QQ 扫一扫';
-    });
-    if (session != null) _startQqCheck(generation, session);
-  }
-
   /// 统一的 2s 轮询骨架：负责代次守卫、在途去重与异常兜底。
   ///
-  /// [tick] 返回 true 表示继续轮询；false 表示已到终态（成功/过期/被拦截）。
+  /// [tick] 返回 true 表示继续轮询；false 表示已到终态（成功/过期/失败）。
   void _startPolling(int generation, Future<bool> Function() tick) {
     _stopPolling();
     _checkTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
@@ -207,79 +195,6 @@ class _LoginPageState extends State<LoginPage>
     });
   }
 
-  void _startWxCheck(int generation, KugouWxQrSession session) {
-    final kugouProvider = context.read<KugouProvider>();
-    _startPolling(generation, () async {
-      final result = await kugouProvider.checkWxLogin(session.uuid);
-      if (!mounted || generation != _qrGeneration) return false;
-      switch (result.kind) {
-        case WxScanKind.success:
-          final ok = await kugouProvider.completeThirdPartyLogin(
-            token: result.token!,
-            userid: result.userid!,
-            vipToken: result.vipToken,
-          );
-          if (!ok) {
-            if (mounted) {
-              setState(() => _statusText = kugouProvider.error ?? '微信登录失败');
-            }
-            return false;
-          }
-          await _onLoginSuccess();
-          return false;
-        case WxScanKind.expired:
-        case WxScanKind.rejected:
-          setState(() => _statusText = result.message ?? '微信登录已结束');
-          return false;
-        case WxScanKind.error:
-          setState(() => _statusText = result.message ?? '微信登录失败，请重试');
-          return false;
-        case WxScanKind.waiting:
-        case WxScanKind.scanned:
-          setState(() => _statusText = result.message ?? '等待扫描...');
-          return true;
-      }
-    });
-  }
-
-  void _startQqCheck(int generation, KugouQqQrSession session) {
-    final kugouProvider = context.read<KugouProvider>();
-    _startPolling(generation, () async {
-      final result = await kugouProvider.checkQqLogin(session);
-      if (!mounted || generation != _qrGeneration) return false;
-      switch (result.kind) {
-        case QqScanKind.success:
-          final ok = await kugouProvider.completeThirdPartyLogin(
-            token: result.token!,
-            userid: result.userid!,
-            vipToken: result.vipToken,
-          );
-          if (!ok) {
-            if (mounted) {
-              setState(() => _statusText = kugouProvider.error ?? 'QQ 登录失败');
-            }
-            return false;
-          }
-          await _onLoginSuccess();
-          return false;
-        case QqScanKind.expired:
-          setState(() => _statusText = result.message ?? '二维码已失效，请刷新');
-          return false;
-        case QqScanKind.blocked:
-          // 风控拦截：明确告知且不自动重试（重试只会持续打上游）。
-          setState(() => _statusText = result.message ?? 'QQ 扫码接口暂时不可用');
-          return false;
-        case QqScanKind.error:
-          setState(() => _statusText = result.message ?? 'QQ 登录失败，请重试');
-          return false;
-        case QqScanKind.waiting:
-        case QqScanKind.scanned:
-          setState(() => _statusText = result.message ?? '等待 QQ 扫码...');
-          return true;
-      }
-    });
-  }
-
   Future<void> _refreshQrCode() async {
     _stopPolling();
     _qrGeneration++;
@@ -311,6 +226,9 @@ class _LoginPageState extends State<LoginPage>
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final loginIdentity = context.select<KugouProvider, KugouIdentity>(
+      (kugou) => kugou.loginIdentity,
+    );
 
     return Scaffold(
       appBar: AppBar(title: const Text('登录酷狗音乐')),
@@ -320,8 +238,46 @@ class _LoginPageState extends State<LoginPage>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Tab 切换：只放 label 不放 icon —— 四个「图标+文字」在 360dp
-                // 窄屏会溢出成横向滚动，纯文字约 256dp 可一屏放下。
+                // 身份选择：两套独立的账号体系，登录前选定，凭证按身份隔离。
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 8,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      M3EToggleButtonGroup(
+                        actions: const [
+                          M3EToggleButtonGroupAction(label: Text('概念版')),
+                          M3EToggleButtonGroupAction(label: Text('标准版')),
+                        ],
+                        selectedIndex: loginIdentity == KugouIdentity.standard
+                            ? 1
+                            : 0,
+                        onSelectedIndexChanged: (index) {
+                          if (index == null) return;
+                          _switchLoginIdentity(
+                            index == 1
+                                ? KugouIdentity.standard
+                                : KugouIdentity.lite,
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        loginIdentity.conceptOnlyEnabled
+                            ? '概念版：支持签到会员、概念卡片等专属能力'
+                            : '标准版：独立账号，标准版协议登录与取流；不支持签到等概念版专属功能',
+                        textAlign: TextAlign.center,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Tab 切换：只放 label 不放 icon，两个入口（酷狗扫码 / 手机验证码登录）。
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 24,
@@ -331,8 +287,6 @@ class _LoginPageState extends State<LoginPage>
                     actions: const [
                       M3EToggleButtonGroupAction(label: Text('酷狗')),
                       M3EToggleButtonGroupAction(label: Text('手机')),
-                      M3EToggleButtonGroupAction(label: Text('微信')),
-                      M3EToggleButtonGroupAction(label: Text('QQ')),
                     ],
                     selectedIndex: _tabIndex,
                     onSelectedIndexChanged: (index) {
@@ -343,8 +297,6 @@ class _LoginPageState extends State<LoginPage>
                 const SizedBox(height: 16),
                 if (_tabIndex == 0) _buildQrTab(colorScheme, textTheme),
                 if (_tabIndex == 1) _buildPhoneTab(colorScheme, textTheme),
-                if (_tabIndex == 2) _buildWxTab(colorScheme, textTheme),
-                if (_tabIndex == 3) _buildQqTab(colorScheme, textTheme),
                 const SizedBox(height: 16),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -356,21 +308,6 @@ class _LoginPageState extends State<LoginPage>
                     ),
                   ),
                 ),
-                if (_tabIndex == 3) ...[
-                  const SizedBox(height: 8),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: Text(
-                      'QQ 扫码受上游风控影响时可能不可用，可改用微信或酷狗扫码',
-                      textAlign: TextAlign.center,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant.withValues(
-                          alpha: 0.8,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
@@ -428,53 +365,7 @@ class _LoginPageState extends State<LoginPage>
     );
   }
 
-  Widget _buildWxTab(ColorScheme colorScheme, TextTheme textTheme) {
-    final bytes = _decodeBase64Image(_wxSession?.imageBase64);
-    return _loginCard(
-      colorScheme,
-      Column(
-        children: [
-          _qrFrame(
-            colorScheme,
-            bytes != null
-                ? Image.memory(bytes, fit: BoxFit.cover)
-                : const Center(child: M3ELoadingIndicator()),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _refreshQrCode,
-            icon: const Icon(Icons.refresh),
-            label: const Text('刷新微信二维码'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQqTab(ColorScheme colorScheme, TextTheme textTheme) {
-    final bytes = _decodeBase64Image(_qqSession?.imageBase64);
-    return _loginCard(
-      colorScheme,
-      Column(
-        children: [
-          _qrFrame(
-            colorScheme,
-            bytes != null
-                ? Image.memory(bytes, fit: BoxFit.cover)
-                : const Center(child: M3ELoadingIndicator()),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _refreshQrCode,
-            icon: const Icon(Icons.refresh),
-            label: const Text('刷新 QQ 二维码'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 三种扫码共用的二维码外框（统一 200×200 + 描边 + 圆角）。
+  /// 酷狗扫码二维码外框（200×200 + 描边 + 圆角）。
   Widget _qrFrame(ColorScheme colorScheme, Widget child) {
     return Container(
       width: 200,

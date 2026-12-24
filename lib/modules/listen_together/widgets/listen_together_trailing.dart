@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../../providers/listen_together_provider.dart';
+import '../../../services/kugou_api/kugou_api_client.dart';
 import '../../../widgets/glass/glass_sheet.dart';
 import '../../../widgets/player_top_bar_actions.dart';
 import '../room_page.dart';
@@ -23,6 +24,8 @@ import 'chat_panel.dart';
 ///
 /// 必须在 build 里调用（内部 `watch` 会话）。
 TopBarTrailingSegment? listenTogetherTopBarSegment(BuildContext context) {
+  // 标准版身份不支持一起听（概念版专属），不展示入口胶囊。
+  if (!KugouApiClient().supportsConceptOnly) return null;
   final session = context.watch<ListenTogetherProvider>().session;
   if (session == null) return null;
   return TopBarTrailingSegment(
