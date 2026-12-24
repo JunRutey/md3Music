@@ -88,11 +88,15 @@ runs:
         done
 
         if [ "$NEED_WINDOWS" = "true" ]; then
-          dll="build/prebuilt/kugou_server.dll"
+          # windows/CMakeLists.txt 在配置阶段就检查 target/release/kugou_server.dll 存在，
+          # 并通过自定义目标把它复制到 Release 目录，因此直接放到该约定路径。
+          dll="kugou_api_server/host/target/release/kugou_server.dll"
           fetch_verified "kugou_server-windows-x86_64.dll" "$dll"
           if [ "$(head -c 2 "$dll")" != "MZ" ]; then
             echo "::error::下载的 $dll 不是有效的 PE DLL"
             exit 1
           fi
-          echo "校验通过：PE DLL"
+          mkdir -p build/prebuilt
+          cp "$dll" build/prebuilt/kugou_server.dll
+          echo "校验通过：PE DLL（已放置到 $dll）"
         fi
