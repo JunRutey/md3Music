@@ -22,7 +22,7 @@ concurrency:
 jobs:
   build-windows:
     name: Build Windows portable
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 60
 
     steps:
@@ -80,3 +80,4 @@ jobs:
           path: md3music-windows-*.zip
           if-no-files-found: error
           retention-days: 30
+

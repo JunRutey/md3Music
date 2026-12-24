@@ -416,7 +416,7 @@ jobs:
 
   build-windows:
     name: Build Windows portable for Release
-    runs-on: windows-latest
+    runs-on: windows-2022
     needs: build-android
     if: github.event_name == 'push' || inputs.include_windows
     timeout-minutes: 60
@@ -478,3 +478,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ needs.build-android.outputs.tag }}" md3music-windows-*.zip --repo "$env:GITHUB_REPOSITORY" --clobber
+
