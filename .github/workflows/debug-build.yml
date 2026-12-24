@@ -40,23 +40,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare:
+    name: Select package matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        shell: bash
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          case "$PACKAGES" in
+            all) items='[{"package":"lite","application_id":"com.md3music.md3music","flavor_cn":"精简版"},{"package":"apple-music","application_id":"com.apple.android.music","flavor_cn":"随身听兼容版"}]' ;;
+            lite) items='[{"package":"lite","application_id":"com.md3music.md3music","flavor_cn":"精简版"}]' ;;
+            apple-music) items='[{"package":"apple-music","application_id":"com.apple.android.music","flavor_cn":"随身听兼容版"}]' ;;
+            *) echo "::error::未知 packages：$PACKAGES"; exit 1 ;;
+          esac
+          echo "matrix=$items" >> "$GITHUB_OUTPUT"
+
   build-debug:
+    needs: prepare
     name: Build Android ${{ matrix.package }} ${{ inputs.build_type == 'release' && 'Release' || 'Debug' }} APK
     runs-on: ubuntu-latest
-    if: ${{ github.event.inputs.packages == 'all' || matrix.package == github.event.inputs.packages }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       # 顺序构建，避免两个 Gradle 进程同时冷启动拉依赖触发 Maven Central 429。
       max-parallel: 1
       matrix:
-        include:
-          - package: lite
-            application_id: com.md3music.md3music
-            flavor_cn: 精简版
-          - package: apple-music
-            application_id: com.apple.android.music
-            flavor_cn: 随身听兼容版
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
