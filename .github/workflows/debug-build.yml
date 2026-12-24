@@ -180,15 +180,36 @@ jobs:
           fi
           echo "OK ($(du -h "$apk" | cut -f1))"
           aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
-          test "$("$aapt2" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" = "${{ matrix.application_id }}"
+          badging="$("$aapt2" dump badging "$apk")"
+          actual_package="$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          actual_native="$(printf '%s\n' "$badging" | sed -n "s/^native-code: //p")"
+          echo "package=$actual_package (expected ${{ matrix.application_id }})"
+          echo "native-code=$actual_native (expected 'arm64-v8a')"
           # 校验最终 APK 只含 arm64-v8a，并已启用 Impeller。
-          test "$("$aapt2" dump badging "$apk" | sed -n "s/^native-code: //p")" = "'arm64-v8a'"
           "$aapt2" dump xmltree "$apk" --file AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
-          grep -A1 'io.flutter.embedding.android.EnableImpeller' "$RUNNER_TEMP/manifest.txt" | grep '0xffffffff' > /dev/null
-          if unzip -l "$apk" | grep -E 'libonnxruntime|libtensorflowlite|assets/models/|assets/stem/' > /dev/null; then
-            echo "::error::lite 包含推理资产（3D/端侧分离 flavor 隔离失效）"; exit 1
+          echo '--- EnableImpeller manifest metadata ---'
+          grep -A4 'io.flutter.embedding.android.EnableImpeller' "$RUNNER_TEMP/manifest.txt" || true
+          echo '--- native libraries in APK ---'
+          unzip -l "$apk" | awk '{print $4}' | grep -E '^lib/' || true
+          failed=0
+          if [[ "$actual_package" != "${{ matrix.application_id }}" ]]; then
+            echo "::error::APK applicationId 不符：$actual_package"
+            failed=1
           fi
+          if [[ "$actual_native" != "'arm64-v8a'" ]]; then
+            echo "::error::APK native-code 不是仅 arm64-v8a：$actual_native"
+            failed=1
+          fi
+          if ! grep -A4 'io.flutter.embedding.android.EnableImpeller' "$RUNNER_TEMP/manifest.txt" | grep -Eq '0xffffffff|\(type 0x12\)0x1|"true"'; then
+            echo "::error::APK 未启用 Impeller（EnableImpeller 元数据缺失或不是 true）"
+            failed=1
+          fi
+          if unzip -l "$apk" | grep -E 'libonnxruntime|libtensorflowlite|assets/models/|assets/stem/' > /dev/null; then
+            echo "::error::lite 包含推理资产（3D/端侧分离 flavor 隔离失效）"; failed=1
+          fi
+          exit "$failed"
       - name: Upload APK
+        if: ${{ !cancelled() && env.APK_FILE != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MD3音乐-${{ env.FLAVOR_CN }}-${{ inputs.build_type }}
