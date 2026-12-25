@@ -172,6 +172,13 @@ class _FailingArtworkCacheManager implements BaseCacheManager {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// 这组布局测试不校验听歌统计落库。关闭「听歌统计记录」，避免 PlayerProvider
+/// 在播放结束边沿把收听段写入真实 sqflite：测试环境没有数据库实现，事务会
+/// 挂起并留下 10 秒超时 Timer，导致 teardown 偶发报 pending timer。
+const Map<String, Object> _kLayoutTestPrefs = <String, Object>{
+  'settings_listen_stats_recording_enabled': false,
+};
+
 void _mockPlatformChannels() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -239,7 +246,7 @@ void main() {
         final originalDevicePixelRatio = tester.view.devicePixelRatio;
         tester.view.physicalSize = viewport;
         tester.view.devicePixelRatio = 1;
-        SharedPreferences.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues(_kLayoutTestPrefs);
         _mockPlatformChannels();
         KugouProvider.restoreLyric = (_) async => const KugouLyric(
           content: '[00:00.00]test lyric',
@@ -366,7 +373,7 @@ void main() {
       final originalDevicePixelRatio = tester.view.devicePixelRatio;
       tester.view.physicalSize = const Size(360, 800);
       tester.view.devicePixelRatio = 1;
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues(_kLayoutTestPrefs);
       _mockPlatformChannels();
       final audio = ControlledAudioService();
       AudioServiceLoader.setTestOverride(() async => audio);
@@ -460,6 +467,7 @@ void main() {
         tester.view.devicePixelRatio = 1;
         SharedPreferences.setMockInitialValues({
           'settings_spectrum_dynamic_color': false,
+          'settings_listen_stats_recording_enabled': false,
         });
         _mockPlatformChannels();
         final lyricPreferences = LyricPreferences.instance;
@@ -573,7 +581,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues(_kLayoutTestPrefs);
       _mockPlatformChannels();
       final audio = ControlledAudioService();
       AudioServiceLoader.setTestOverride(() async => audio);
@@ -645,7 +653,7 @@ void main() {
     final originalDevicePixelRatio = tester.view.devicePixelRatio;
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues(_kLayoutTestPrefs);
     _mockPlatformChannels();
     KugouProvider.restoreLyric = (_) async => const KugouLyric(
       content: '[00:00.00]test lyric',
