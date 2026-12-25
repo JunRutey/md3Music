@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/models/kugou_account.dart';
 import '../services/kugou_api/kugou_api_client.dart';
+import '../services/kugou_api/kugou_identity.dart';
 import '../services/kugou_api/kugou_models.dart';
 
 typedef SaverUserDetailLoader = Future<KugouUserDetail?> Function();
@@ -33,6 +34,7 @@ class SaverProfileController extends ChangeNotifier {
   final SaverProfileCacheWriter? _writeCachedOverride;
 
   String? _boundUserId;
+  KugouIdentity _boundIdentity = KugouIdentity.lite;
   String? _nickname;
   String? _avatarUrl;
   bool _loading = false;
@@ -69,7 +71,9 @@ class SaverProfileController extends ChangeNotifier {
     final override = _readCachedOverride;
     if (override != null) return override(userid);
     for (final account in _api.savedAccounts) {
-      if (account.userid == userid) return account;
+      if (account.userid == userid && account.identity == _boundIdentity) {
+        return account;
+      }
     }
     return null;
   }
@@ -107,13 +111,19 @@ class SaverProfileController extends ChangeNotifier {
   ///
   /// 同一账号的重复通知不会重复请求；账号切换会立即清掉旧头像和旧昵称，
   /// 防止短暂显示上一个账号的资料。
-  void syncFromAuth({required bool loggedIn, String? userid}) {
+  void syncFromAuth({
+    required bool loggedIn,
+    String? userid,
+    KugouIdentity? identity,
+  }) {
     if (_disposed) return;
     final uid = _clean(userid);
+    final effectiveIdentity = identity ?? KugouIdentity.lite;
     if (!loggedIn || uid == null) {
       if (_boundUserId == null) return;
       _generation++;
       _boundUserId = null;
+      _boundIdentity = KugouIdentity.lite;
       _nickname = null;
       _avatarUrl = null;
       _loading = false;
@@ -121,9 +131,10 @@ class SaverProfileController extends ChangeNotifier {
       _notify();
       return;
     }
-    if (_boundUserId == uid) return;
+    if (_boundUserId == uid && _boundIdentity == effectiveIdentity) return;
     final generation = ++_generation;
     _boundUserId = uid;
+    _boundIdentity = effectiveIdentity;
     _lastError = null;
     final cached = _readCached(uid);
     _nickname = _clean(cached?.nickname);

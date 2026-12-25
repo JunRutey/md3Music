@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/kugou_api/kugou_identity.dart';
 import '../services/kugou_api/kugou_models.dart';
 import 'saver_auth.dart';
 
@@ -30,15 +31,22 @@ Uint8List? _decodeBase64Image(String? raw) {
 
 /// 极简登录页：只保留手机号验证码登录与酷狗 App 扫码登录。
 class SaverLoginPage extends StatefulWidget {
-  const SaverLoginPage({super.key, required this.auth});
+  const SaverLoginPage({super.key, required this.auth, this.identity});
 
   final SaverAuthController auth;
+
+  /// 本次登录要写入的身份；省略时沿用当前生效身份。
+  ///
+  /// 从「切换到另一身份」进入时显式传入目标身份：在登录成功前不修改
+  /// 当前会话，手机验证码、扫码创建与轮询都使用同一目标身份。
+  final KugouIdentity? identity;
 
   @override
   State<SaverLoginPage> createState() => _SaverLoginPageState();
 }
 
 class _SaverLoginPageState extends State<SaverLoginPage> {
+  late final KugouIdentity _identity;
   final _phoneCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
   int _mode = 0; // 0=手机验证码，1=酷狗扫码
@@ -57,6 +65,12 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
   Uint8List? _qrBytes;
   String _qrStatus = '正在生成二维码…';
   bool _qrExpired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _identity = widget.identity ?? widget.auth.identity;
+  }
 
   @override
   void dispose() {
@@ -113,7 +127,10 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       _status = '正在发送验证码…';
     });
     try {
-      final res = await widget.auth.api.sendLoginCaptcha(phone);
+      final res = await widget.auth.api.sendLoginCaptcha(
+        phone,
+        identity: _identity,
+      );
       if (!mounted) return;
       if (res?['status'] == 1) {
         setState(() {
@@ -162,7 +179,11 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       _status = '正在登录…';
     });
     try {
-      final res = await widget.auth.api.loginByCellphone(phone, code);
+      final res = await widget.auth.api.loginByCellphone(
+        phone,
+        code,
+        identity: _identity,
+      );
       if (!mounted) return;
       if (res == null) {
         setState(() {
@@ -196,6 +217,7 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
           userid: userid,
           vipToken: vipToken,
           t1: t1,
+          identity: _identity,
         );
         if (!mounted) return;
         if (ok) {
@@ -236,7 +258,7 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       _qrStatus = '正在生成二维码…';
     });
     try {
-      final key = await widget.auth.api.getLoginQrKey();
+      final key = await widget.auth.api.getLoginQrKey(identity: _identity);
       if (!mounted || generation != _qrGeneration) return;
       final qrKey = key?.qrcode;
       if (qrKey == null || qrKey.isEmpty) {
@@ -247,7 +269,10 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
         });
         return;
       }
-      final created = await widget.auth.api.createLoginQr(qrKey);
+      final created = await widget.auth.api.createLoginQr(
+        qrKey,
+        identity: _identity,
+      );
       if (!mounted || generation != _qrGeneration) return;
       final bytes = _decodeBase64Image(created?.base64);
       if (bytes == null) {
@@ -284,7 +309,10 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       if (_qrPollInFlight) return;
       _qrPollInFlight = true;
       try {
-        final result = await widget.auth.api.checkLoginQr(qrKey);
+        final result = await widget.auth.api.checkLoginQr(
+          qrKey,
+          identity: _identity,
+        );
         if (!mounted || generation != _qrGeneration) return;
         if (result == null) return;
         await _handleQrResult(timer, result);
@@ -321,6 +349,7 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
         userid: userid,
         vipToken: result.vipToken,
         t1: result.t1,
+        identity: _identity,
       );
       if (!mounted) return;
       if (ok) {
@@ -375,7 +404,7 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            '登录仅用于获取酷狗会话与有效 VIP 高品质保存凭证。',
+                            '当前登录身份：${_identity.label}。登录仅用于获取酷狗会话与有效 VIP 高品质保存凭证。',
                             style: textTheme.bodyMedium?.copyWith(color: scheme.onSecondaryContainer),
                           ),
                         ),

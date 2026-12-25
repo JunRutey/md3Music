@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../data/models/song.dart';
+import '../modules/update/github_release_client.dart';
+import '../modules/update/update_check_service.dart';
+import '../services/kugou_api/kugou_identity.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
 import 'saver_account_avatar.dart';
@@ -11,11 +14,14 @@ import 'saver_auth.dart';
 import 'saver_batch_save_dialog.dart';
 import 'saver_favorites.dart';
 import 'saver_favorites_view.dart';
+import 'saver_identity_switch.dart';
 import 'saver_login_page.dart';
 import 'saver_now_playing.dart';
 import 'saver_player.dart';
 import 'saver_profile.dart';
+import 'saver_release.dart';
 import 'saver_save_dialog.dart';
+import 'saver_settings_page.dart';
 import 'saver_song_artwork.dart';
 
 /// MD3 音频保存器：搜索歌曲、读取账号收藏，播放并保存高品质音频。
@@ -76,9 +82,11 @@ class _SaverHomePageState extends State<SaverHomePage> {
   late final SaverFavoritesController _favorites;
   late final SaverPlayerController _player;
   late final Future<void> _authReady;
+  late final UpdateCheckService _updateCheckService;
+  Timer? _updateCheckTimer;
 
   int _tabIndex = 0;
-  String? _favoriteAccountId;
+  String? _favoriteAccountKey;
   List<Song> _results = const [];
   bool _searching = false;
   bool _searched = false;
@@ -97,11 +105,22 @@ class _SaverHomePageState extends State<SaverHomePage> {
       if (mounted) _handleAuthChanged();
     });
     unawaited(_authReady);
+    _updateCheckService = UpdateCheckService(
+      source: GithubReleaseClient(
+        owner: saverReleaseOwner,
+        repo: saverReleaseRepo,
+      ),
+      notifier: _showUpdateReminder,
+    );
+    _updateCheckTimer = Timer(UpdateCheckService.startupDelay, () {
+      unawaited(_updateCheckService.checkAndNotify());
+    });
   }
 
   @override
   void dispose() {
     _searchGeneration++;
+    _updateCheckTimer?.cancel();
     _auth.removeListener(_handleAuthChanged);
     _player.dispose();
     _favorites.dispose();
@@ -114,14 +133,28 @@ class _SaverHomePageState extends State<SaverHomePage> {
   /// 登录、退出或切换账号时同步展示资料；不会触碰任何凭证。
   void _handleAuthChanged() {
     if (!mounted) return;
-    _profile.syncFromAuth(loggedIn: _auth.loggedIn, userid: _auth.userid);
-    final accountId = _auth.loggedIn ? _auth.userid : null;
-    if (accountId == _favoriteAccountId) return;
-    _favoriteAccountId = accountId;
+    _profile.syncFromAuth(
+      loggedIn: _auth.loggedIn,
+      userid: _auth.userid,
+      identity: _auth.identity,
+    );
+    final accountKey = _auth.loggedIn && _auth.userid != null
+        ? '${_auth.identity.id}:${_auth.userid}'
+        : null;
+    if (accountKey == _favoriteAccountKey) return;
+    _favoriteAccountKey = accountKey;
     _favorites.clear();
-    if (accountId != null && _tabIndex == 1) {
+    if (accountKey != null && _tabIndex == 1) {
       unawaited(_favorites.refresh());
     }
+  }
+
+  /// 新版本提醒：保存器没有原版的桌面 SnackBar 宿主，统一用本页的 SnackBar。
+  void _showUpdateReminder(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _search() async {
@@ -180,9 +213,11 @@ class _SaverHomePageState extends State<SaverHomePage> {
     });
   }
 
-  Future<bool> _openLogin() async {
+  Future<bool> _openLogin({KugouIdentity? identity}) async {
     final ok = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => SaverLoginPage(auth: _auth)),
+      MaterialPageRoute(
+        builder: (_) => SaverLoginPage(auth: _auth, identity: identity),
+      ),
     );
     if (!mounted) return false;
     if (ok == true) {
@@ -193,6 +228,89 @@ class _SaverHomePageState extends State<SaverHomePage> {
       return true;
     }
     return false;
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const SaverSettingsPage()),
+    );
+  }
+
+  /// 账号面板里的「当前身份」：优先切到目标身份已保存的最近账号；
+  /// 没有可用账号时，先确认再进入目标身份登录，取消不会影响当前会话。
+  Future<void> _switchIdentity(
+    BuildContext sheetContext,
+    KugouIdentity target,
+  ) async {
+    if (_auth.refreshing || !_auth.loggedIn) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final account = saverLatestSavedAccountFor(_auth.savedAccounts, target);
+    if (account == null) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('登录${target.label}账号'),
+          content: Text(
+            '两种身份的账号凭证相互独立。此设备还没有已保存的${target.label}账号，'
+            '需要先登录；当前账号会保留，登录成功后再切换身份。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('前往登录'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+      await _openLogin(identity: target);
+      return;
+    }
+
+    final nickname = account.nickname?.trim() ?? '';
+    final displayName = nickname.isEmpty ? '酷狗用户 ${account.userid}' : nickname;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('切换账号'),
+        content: Text(
+          '将切换到${target.label}身份下的「$displayName」。'
+          '当前账号仍会保留，可随时再切回。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('切换'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final ok = await _auth.switchToSavedAccount(account);
+    if (!mounted) return;
+    if (ok) {
+      if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('已切换到 ${_auth.identity.label}身份：$displayName')),
+        );
+      return;
+    }
+    final error = _auth.lastError ?? '切换账号失败，请重试';
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(error)));
   }
 
   Future<void> _playFromList(List<Song> songs, int index) async {
@@ -289,6 +407,7 @@ class _SaverHomePageState extends State<SaverHomePage> {
     if (_auth.loggedIn) unawaited(_profile.refresh());
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
       builder: (sheetContext) {
         return ListenableBuilder(
@@ -297,6 +416,8 @@ class _SaverHomePageState extends State<SaverHomePage> {
             final scheme = Theme.of(context).colorScheme;
             final textTheme = Theme.of(context).textTheme;
             final loggedIn = _auth.loggedIn;
+            final identity = _auth.identity;
+            final targetIdentity = saverOtherIdentity(identity);
             final vipReady = _auth.vipReady;
             final vipStatus = _auth.refreshing
                 ? '正在同步 VIP 凭证…'
@@ -374,6 +495,58 @@ class _SaverHomePageState extends State<SaverHomePage> {
                       const SizedBox(height: 10),
                       Text(_auth.lastError!, style: textTheme.bodySmall?.copyWith(color: scheme.error)),
                     ],
+                    if (loggedIn) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: scheme.outlineVariant.withValues(alpha: 0.6),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ListTile(
+                              leading: Icon(
+                                identity.conceptOnlyEnabled
+                                    ? Icons.swap_horiz_rounded
+                                    : Icons.high_quality_outlined,
+                                color: scheme.primary,
+                              ),
+                              title: Text(
+                                '当前身份：${identity.label}',
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              subtitle: Text(
+                                saverIdentitySwitchSubtitle(identity),
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                              child: FilledButton.tonalIcon(
+                                onPressed: _auth.refreshing
+                                    ? null
+                                    : () => unawaited(
+                                        _switchIdentity(
+                                          sheetContext,
+                                          targetIdentity,
+                                        ),
+                                      ),
+                                icon: const Icon(Icons.swap_horiz_rounded),
+                                label: Text('切换到${targetIdentity.label}'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     if (loggedIn) ...[
                       FilledButton.tonalIcon(
@@ -439,6 +612,12 @@ class _SaverHomePageState extends State<SaverHomePage> {
           ],
         ),
         actions: [
+          IconButton(
+            key: const Key('saver-settings-entry'),
+            onPressed: () => unawaited(_openSettings()),
+            tooltip: '设置',
+            icon: const Icon(Icons.settings_outlined),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 10),
             child: ListenableBuilder(

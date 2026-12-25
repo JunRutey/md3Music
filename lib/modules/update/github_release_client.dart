@@ -28,8 +28,13 @@ String? parseTagFromRedirectLocation(String? location) {
 /// 限额 60 次/小时/IP。`github.com/<repo>/releases/latest` 的 302
 /// `Location` 头能给出同样的 tag 名，且不消耗 API 配额。
 class GithubReleaseClient implements ReleaseSource {
-  GithubReleaseClient({Dio? dio})
-    : _dio =
+  GithubReleaseClient({
+    Dio? dio,
+    String owner = defaultOwner,
+    String repo = defaultRepo,
+  }) : _owner = owner,
+       _repo = repo,
+       _dio =
           dio ??
           Dio(
             BaseOptions(
@@ -41,9 +46,11 @@ class GithubReleaseClient implements ReleaseSource {
             ),
           );
 
-  /// 检测目标（唯一来源；换仓库只改这两行）
-  static const String owner = 'zzyoxml';
-  static const String repo = 'md3Music';
+  /// 原版 MD3Music 的检测目标；保存器发布渠道通过构造参数覆盖。
+  static const String defaultOwner = 'zzyoxml';
+  static const String defaultRepo = 'md3Music';
+  static const String owner = defaultOwner;
+  static const String repo = defaultRepo;
 
   /// GitHub 要求 User-Agent 非空，显式声明产品标识避免被拒。
   static const String userAgent = 'MD3Music';
@@ -55,11 +62,21 @@ class GithubReleaseClient implements ReleaseSource {
     'https://github.com/$owner/$repo/releases/latest',
   );
 
-  static final Uri _fallbackHtmlUri = Uri.parse(
-    'https://github.com/$owner/$repo/releases',
+  final String _owner;
+  final String _repo;
+  final Dio _dio;
+
+  Uri get _apiLatestUri => Uri.parse(
+    'https://api.github.com/repos/$_owner/$_repo/releases/latest',
   );
 
-  final Dio _dio;
+  Uri get _htmlLatestUri => Uri.parse(
+    'https://github.com/$_owner/$_repo/releases/latest',
+  );
+
+  Uri get _releasesPageUri => Uri.parse(
+    'https://github.com/$_owner/$_repo/releases',
+  );
 
   @override
   Future<ReleaseInfo?> fetchLatest() async {
@@ -76,7 +93,7 @@ class GithubReleaseClient implements ReleaseSource {
   Future<ReleaseInfo?> _fetchViaApi() async {
     try {
       final response = await _dio.getUri<Map<String, dynamic>>(
-        apiLatestUri,
+        _apiLatestUri,
         options: Options(
           headers: {
             'User-Agent': userAgent,
@@ -113,7 +130,7 @@ class GithubReleaseClient implements ReleaseSource {
       return ReleaseInfo.fromTag(
         tagName: tagName,
         htmlUrl: (htmlUrl == null || htmlUrl.isEmpty)
-            ? _fallbackHtmlUri.toString()
+            ? _releasesPageUri.toString()
             : htmlUrl,
         body: body,
         windowsMsiUrl: windowsAsset?['browser_download_url'] as String?,
@@ -130,7 +147,7 @@ class GithubReleaseClient implements ReleaseSource {
   Future<ReleaseInfo?> _fetchViaRedirect() async {
     try {
       final response = await _dio.getUri<void>(
-        htmlLatestUri,
+        _htmlLatestUri,
         options: Options(
           headers: {'User-Agent': userAgent},
           // 关闭跟随重定向，否则拿不到 Location 头
@@ -149,7 +166,7 @@ class GithubReleaseClient implements ReleaseSource {
       }
       return ReleaseInfo.fromTag(
         tagName: tagName,
-        htmlUrl: 'https://github.com/$owner/$repo/releases/tag/$tagName',
+        htmlUrl: 'https://github.com/$_owner/$_repo/releases/tag/$tagName',
       );
     } catch (error) {
       debugPrint('[UpdateCheck] 回退链路失败：$error');
