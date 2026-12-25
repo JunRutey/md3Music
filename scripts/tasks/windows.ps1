@@ -661,6 +661,11 @@ try {
     Invoke-Native { & $candle @candleArgs }
     $lightArgs = @(
         '-nologo',
+        # 仅抑制旧版快捷方式 per-user ICE（ICE43/ICE57）：主程序快捷方式放在开始菜单目录，
+        # 但归属 KeyPath=exe 文件的主程序组件，MSI 2.0 旧规则对此组合会误报。
+        # 其余 ICE 校验（目录/文件/快捷方式引用/产品依赖等）保持启用。
+        '-sice:ICE43',
+        '-sice:ICE57',
         '-out', $msi,
         (Join-Path $objDir 'Product.wixobj'),
         (Join-Path $objDir 'Files.wixobj')
