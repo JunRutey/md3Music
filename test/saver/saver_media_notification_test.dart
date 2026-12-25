@@ -193,7 +193,7 @@ class _BridgeHarness {
       attachSystemCallbacks: attachSystemCallbacks,
       positionRefreshInterval: positionRefreshInterval,
       positionJumpThreshold: positionJumpThreshold,
-      clock: () => now,
+      clock: () => this.now,
     );
   }
 

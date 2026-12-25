@@ -31,7 +31,7 @@ abstract class SaverAudioEngine {
 
 /// 真实音频引擎可选实现：在加载音源时把当前歌曲身份/标题/歌手/专辑/封面
 /// 作为 just_audio 的 tag 交给原生 MediaSession（不影响测试 fake）。
-abstract class SaverMetadataAudioEngine {
+abstract class SaverMetadataAudioEngine implements SaverAudioEngine {
   void setNextSourceMetadata(Map<String, dynamic>? metadata);
 }
 
