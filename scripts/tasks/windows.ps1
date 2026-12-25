@@ -545,6 +545,7 @@ function Write-ReleaseWxs([string]$SourceDir, [string]$OutWxs, [string]$WixNames
                 $writer.WriteAttributeString('Id', 'StartMenuShortcut')
                 $writer.WriteAttributeString('Name', 'MD3Music')
                 $writer.WriteAttributeString('Description', 'MD3Music')
+                $writer.WriteAttributeString('Directory', 'MD3StartMenuFolder')
                 $writer.WriteAttributeString('Target', "[#$filId]")
                 $writer.WriteAttributeString('WorkingDirectory', 'INSTALLFOLDER')
                 $writer.WriteAttributeString('Icon', 'AppIcon')
