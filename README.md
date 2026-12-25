@@ -85,7 +85,7 @@ MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌
 - **个性化** — MD3E/AM 双风格、配色算法与主题色/动态取色、深色模式、自定义壁纸与字体；Android 提供四套桌面图标（含 Android 13+ 主题图标单色层），全局文字及两种播放页歌词颜色可独立设置
 - **界面布局** — 液态玻璃 UI（Beta）及标准/极致/自定义外观，支持双栏开关、悬浮迷你播放器、主页 Tab 管理与侧边栏宽度调节；手机横屏使用紧凑导航栏，宽度可按平台在默认值附近调整
 - **设置管理** — 设置项搜索、Android 分组震动反馈、Flyme 状态栏歌词字号调节、一键还原默认设置并保留登录状态
-- **Windows 桌面** — MSI 安装包（当前用户安装，无需管理员权限）、系统托盘、SMTC 系统媒体控制、桌面歌词、单实例启动、全屏/沉浸式播放页，以及基于 MSI 的应用内版本更新
+- **Windows 桌面** — MSI 安装包（每机器安装至 Program Files）、系统托盘、SMTC 系统媒体控制、桌面歌词、单实例启动、全屏/沉浸式播放页，以及基于 MSI 的应用内版本更新
 - **车机模式** — 自适应播放面板、左右停靠与底部 dock 避让；支持小米 CarWith / Jovi InCar 歌词显示及跟随车机深浅色
 - **电视端** — 遥控器焦点导航、播放/歌词/评论交互及播放队列操作
 - **AI 代理** — 内置 [MCP 接入](MCP_GUIDE.md)，支持搜索、播放控制与歌词查询，提供只读模式及写操作确认；默认关闭，支持 HTTP / stdio 桥接
@@ -127,7 +127,7 @@ MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌
 项目配置了 GitHub Actions，推送 `v*` 标签会自动构建并创建 GitHub Release。正式发布只包含 **1 个 Android APK、1 个 Windows MSI**（混淆符号表只上传 Actions artifacts，不进 Release）：
 
 - `MD3Music-<版本>-arm64-v8a-release.apk`：Android 标准版（仅 `arm64-v8a`，Impeller）
-- `md3music-windows-<版本>.msi`：Windows x64 安装包（安装到 `%LOCALAPPDATA%\Programs\MD3Music`）
+- `md3music-windows-<版本>.msi`：Windows x64 安装包（安装到 `%ProgramFiles%\MD3Music`）
 
 截至本次更新，[最新 Release](https://github.com/zzyoxml/md3Music/releases/latest) 为 **v6.4.1**，可下载上述安装包；后续版本以 Release 页面为准。各版本详细变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -412,7 +412,7 @@ cargo run --release -- --port 0 --data-dir ./data   # 独立 HTTP 服务
 
 A: 有。可以直接从 [GitHub Releases](https://github.com/zzyoxml/md3Music/releases/latest) 下载 Windows x64 MSI 安装包；也可以从公开源码自行构建。前置要求：
 
-- **运行：Windows 10（64 位）或 Windows 11，x64**。安装包按当前用户安装到 `%LOCALAPPDATA%\Programs\MD3Music`，无需管理员权限，并创建开始菜单快捷方式。
+- **运行：Windows 10（64 位）或 Windows 11，x64**。安装包安装到 `%ProgramFiles%\MD3Music`（安装与更新时会请求管理员授权），并创建开始菜单快捷方式。
 - 构建：Windows 10/11 x64 + Flutter（stable）+ Rust（stable，cargo ≥ 1.85）
 - Visual Studio Build Tools 2022：勾选「使用 C++ 的桌面开发」工作负载，并额外勾选 C++ ATL 组件（`flutter_secure_storage_windows` 需要 `atlstr.h`）
 - WiX Toolset 3.x（GitHub Actions `windows-2022` 已预装 3.14，本地打包脚本会自动定位 `candle.exe` / `light.exe`）

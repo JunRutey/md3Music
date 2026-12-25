@@ -391,7 +391,7 @@ jobs:
             echo ""
             echo "### Downloads"
             echo "- **MD3Music-${BUILD_NAME}-arm64-v8a-release.apk** — Android 标准版（仅 arm64-v8a，Impeller）"
-            echo "- **md3music-windows-${BUILD_NAME}.msi** — Windows 10/11 x64 安装包（当前用户安装至 %LOCALAPPDATA%\\Programs\\MD3Music）"
+            echo "- **md3music-windows-${BUILD_NAME}.msi** — Windows 10/11 x64 安装包（安装至 %ProgramFiles%\\MD3Music）"
             echo ""
             echo "### SHA-256"
             echo '```text'

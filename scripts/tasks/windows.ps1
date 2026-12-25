@@ -12,7 +12,7 @@
     4. 把 kugou_server.dll 复制到 exe 同目录
     5. 准备并复制 ONNX Runtime 与深度模型到 exe 同目录（仅 -With3D；缺失时按需下载）
     6. 把 VC++ 运行库（Microsoft.VC*.CRT）复制到 exe 同目录
-    7. 用 WiX 将 Release 打包为 per-user x64 MSI（安装到 %LOCALAPPDATA%\Programs\MD3Music）
+    7. 用 WiX 将 Release 打包为 per-machine x64 MSI（安装到 %ProgramFiles%\MD3Music）
 
   产出：build\windows\md3music-windows-<版本>.msi
 
@@ -488,7 +488,7 @@ if (-not $crtBundled) {
     $crtBundled = Test-Path -LiteralPath (Join-Path $ReleaseDir 'vcruntime140.dll')
 }
 
-# ---------- 7. 生成 x64 per-user MSI（本地与 CI 共用，WiX Toolset 3.x） ----------
+# ---------- 7. 生成 x64 per-machine MSI（本地与 CI 共用，WiX Toolset 3.x） ----------
 function Resolve-WixTool([string]$Name) {
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
@@ -656,7 +656,7 @@ if (-not (Test-Path -LiteralPath $msi)) { throw "MSI 生成失败：$msi" }
 Write-Ok "$msi  $([math]::Round((Get-Item $msi).Length / 1MB, 1)) MB（ProductVersion=$msiVersion）"
 Write-Step '打包完成'
 Write-Host "MSI 安装包：$msi" -ForegroundColor Green
-Write-Host '安装位置：%LOCALAPPDATA%\Programs\MD3Music（当前用户安装，无需管理员权限）' -ForegroundColor Green
+Write-Host '安装位置：%ProgramFiles%\MD3Music（每机器安装，安装/更新时需管理员授权）' -ForegroundColor Green
 if (-not $crtBundled) {
     Write-Host '注意：本次未能随包 VC++ 运行库，目标机若未装「VC++ 2015-2022 可再发行组件包 (x64)」会启动失败。' -ForegroundColor Yellow
 }

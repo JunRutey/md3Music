@@ -261,7 +261,7 @@ $ScriptPath = $PSCommandPath
 $Token = [Guid]::NewGuid().ToString('N')
 $LogPath = Join-Path $env:TEMP "md3music-updater-$AppProcessId.log"
 $MsiLogPath = Join-Path $env:TEMP "md3music-msi-$AppProcessId.log"
-$InstallDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\MD3Music'
+$InstallDir = Join-Path $env:ProgramFiles 'MD3Music'
 $InstalledExe = Join-Path $InstallDir 'md3Music.exe'
 function Write-UpdateLog([string]$Message) {
   Add-Content -LiteralPath $LogPath -Value "$(Get-Date -Format o) $Message" -Encoding UTF8
@@ -309,7 +309,7 @@ try {
     if ((Get-Date) -gt $ExitDeadline) { throw '当前程序未能退出，已取消 MSI 安装' }
     Start-Sleep -Milliseconds 200
   }
-  Write-UpdateLog '旧进程已退出，调用 msiexec 安装 per-user x64 MSI'
+  Write-UpdateLog '旧进程已退出，调用 msiexec 安装 per-machine x64 MSI'
   & msiexec.exe /i $InstallerPath /passive REBOOT=ReallySuppress /L*v $MsiLogPath | Out-Null
   $MsiExitCode = $LASTEXITCODE
   Write-UpdateLog "msiexec 退出码：$MsiExitCode"

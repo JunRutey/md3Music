@@ -124,11 +124,9 @@ android {
         // 渲染引擎 manifest 静态开关，默认 Impeller（true）。Flutter 3.44 只认
         // manifest 静态值。正式包固定 Impeller，不再提供 Skia 构建开关。
         manifestPlaceholders["enableImpeller"] = "true"
-        // 所有原生库（jniLibs 与 CMake USB 驱动）统一只打包 arm64-v8a。
-        ndk {
-            abiFilters.add("arm64-v8a")
-        }
-        // USB 独占输出 C++ 驱动同样只编译 arm64-v8a。
+        // 仓库内 jniLibs（含 just_audio 插件）只保留 arm64-v8a，工作流/脚本也只传
+        // --target-platform android-arm64（并配合 --split-per-abi，不能叠加 defaultConfig.ndk.abiFilters，
+        // 否则 AGP 会报 splits abi filters 与 ndk abiFilters 冲突）。CMake 驱动同样只编译 arm64-v8a。
         externalNativeBuild {
             cmake {
                 abiFilters("arm64-v8a")

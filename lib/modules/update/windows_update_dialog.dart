@@ -174,8 +174,8 @@ class _WindowsUpdateDialogState extends State<_WindowsUpdateDialog> {
             ] else if (_archive != null) ...[
               const SizedBox(height: 10),
               Text(_installing
-                  ? '正在校验 MSI 更新包，请勿关闭。准备完成后将自动退出并调用 Windows Installer 安装，成功后重新打开。'
-                  : 'MSI 更新包已下载完成。点击立即更新，校验通过后自动退出并安装新版本。'),
+                  ? '正在校验 MSI 更新包，请勿关闭。准备完成后将自动退出并调用 Windows Installer 安装（需管理员授权），成功后重新打开。'
+                  : 'MSI 更新包已下载完成。点击立即更新，校验通过后自动退出并安装新版本（安装时会请求管理员授权）。'),
             ] else ...[
               const SizedBox(height: 10),
               const Text('发现新版本，可先下载，稍后再重启安装。'),

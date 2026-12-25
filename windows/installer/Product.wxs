@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Windows x64 per-user MSI 定义（WiX Toolset 3.14）。
-  安装到 %LOCALAPPDATA%\Programs\MD3Music，避免每机器安装的 UAC 弹窗，
-  使应用内更新器可以直接以当前用户身份调用 msiexec。
+  Windows x64 per-machine MSI 定义（WiX Toolset 3.14）。
+  安装到 %ProgramFiles%\MD3Music，组件位于系统程序目录而非用户配置目录，
+  可通过全部 ICE 目录/组件 KeyPath 校验。
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product
@@ -15,7 +15,7 @@
     <Package
         InstallerVersion="500"
         Compressed="yes"
-        InstallScope="perUser"
+        InstallScope="perMachine"
         Platform="x64" />
 
     <MajorUpgrade
@@ -28,10 +28,8 @@
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
-      <Directory Id="LocalAppDataFolder">
-        <Directory Id="MD3LocalProgramsFolder" Name="Programs">
-          <Directory Id="INSTALLFOLDER" Name="MD3Music" />
-        </Directory>
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="MD3Music" />
       </Directory>
       <Directory Id="ProgramMenuFolder">
         <Directory Id="MD3StartMenuFolder" Name="MD3Music" />
@@ -49,7 +47,7 @@
             Icon="AppIcon" />
         <RemoveFolder Id="RemoveMD3StartMenuFolder" On="uninstall" />
         <RegistryValue
-            Root="HKCU"
+            Root="HKLM"
             Key="Software\MD3Music"
             Name="StartMenuShortcut"
             Type="integer"
