@@ -126,7 +126,7 @@ android {
         manifestPlaceholders["enableImpeller"] = "true"
         // 所有原生库（jniLibs 与 CMake USB 驱动）统一只打包 arm64-v8a。
         ndk {
-            abiFilters("arm64-v8a")
+            abiFilters.add("arm64-v8a")
         }
         // USB 独占输出 C++ 驱动同样只编译 arm64-v8a。
         externalNativeBuild {

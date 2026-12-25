@@ -11,8 +11,7 @@
       Language="1033"
       Version="$(var.Version)"
       Manufacturer="MD3Music"
-      UpgradeCode="9A7F3D21-5B4E-4C8A-9F1D-6E2B8C0D4F31"
-      Scope="perUser">
+      UpgradeCode="9A7F3D21-5B4E-4C8A-9F1D-6E2B8C0D4F31">
     <Package
         InstallerVersion="500"
         Compressed="yes"

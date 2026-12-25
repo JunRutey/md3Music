@@ -34,8 +34,8 @@ class _ReleaseJsonAdapter implements HttpClientAdapter {
         ],
       }),
       200,
-      headers: const {
-        'content-type': 'application/json; charset=utf-8',
+      headers: const <String, List<String>>{
+        'content-type': <String>['application/json; charset=utf-8'],
       },
     );
   }
