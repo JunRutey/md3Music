@@ -10,6 +10,8 @@ import '../../data/models/song.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_download_quality.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import 'audio_tag_writer.dart';
+import 'saver_audio_metadata.dart';
 
 /// VIP 高品质音频落盘阶段。
 enum VipAudioSaveStage {
@@ -31,6 +33,8 @@ class VipAudioSaveResult {
     this.qualityLabel,
     this.error,
     this.canceled = false,
+    this.metadataSummary,
+    this.metadataWarning,
   });
 
   final bool success;
@@ -39,16 +43,22 @@ class VipAudioSaveResult {
   final String? qualityLabel;
   final String? error;
   final bool canceled;
+  final String? metadataSummary;
+  final String? metadataWarning;
 
   factory VipAudioSaveResult.success({
     required String path,
     required String fileName,
     required String qualityLabel,
+    String? metadataSummary,
+    String? metadataWarning,
   }) => VipAudioSaveResult._(
     success: true,
     path: path,
     fileName: fileName,
     qualityLabel: qualityLabel,
+    metadataSummary: metadataSummary,
+    metadataWarning: metadataWarning,
   );
 
   factory VipAudioSaveResult.failure(String message) =>
@@ -280,10 +290,14 @@ class VipAudioSaveService extends ChangeNotifier {
   String? _savedPath;
   String? _fileName;
   String? _error;
+  String? _metadataSummary;
+  String? _metadataWarning;
   int _receivedBytes = 0;
   int _totalBytes = 0;
   int _operation = 0;
   CancelToken? _cancelToken;
+  final SaverAudioMetadataResolver _metadataResolver =
+      SaverAudioMetadataResolver();
 
   VipAudioSaveStage get stage => _stage;
   String? get songId => _songId;
@@ -292,6 +306,8 @@ class VipAudioSaveService extends ChangeNotifier {
   String? get savedPath => _savedPath;
   String? get fileName => _fileName;
   String? get error => _error;
+  String? get metadataSummary => _metadataSummary;
+  String? get metadataWarning => _metadataWarning;
   int get receivedBytes => _receivedBytes;
   int get totalBytes => _totalBytes;
   bool get isBusy =>
@@ -492,6 +508,62 @@ class VipAudioSaveService extends ChangeNotifier {
     return null;
   }
 
+  /// 在临时音频文件落盘前写入曲名/歌手/专辑/封面/歌词标签。
+  ///
+  /// 标签属于增强信息：任何失败都只记录警告，不阻断音频保存；真正是否支持
+  /// 内嵌标签由 [writeAudioTagsToFile] 按容器格式决定。
+  Future<({String summary, String? warning})> _embedAudioTags(
+    File file,
+    Song song,
+    String extension,
+  ) async {
+    var summary = '基础标签（曲名/歌手/专辑）';
+    String? warning;
+    try {
+      final resolved = await _metadataResolver.resolve(song);
+      final result = await writeAudioTagsToFile(
+        file,
+        extension: extension,
+        metadata: resolved.metadata,
+      );
+      if (result.applied) {
+        const labels = <String, String>{
+          'title': '曲名',
+          'artist': '歌手',
+          'album': '专辑',
+          'albumArtist': '专辑歌手',
+          'lyrics': '歌词',
+          'cover': '封面',
+          'year': '年份',
+          'trackNumber': '曲目号',
+        };
+        final written = <String>[];
+        for (final field in result.writtenFields) {
+          final label = labels[field];
+          if (label != null && !written.contains(label)) written.add(label);
+        }
+        summary = written.isEmpty ? '基础标签' : '已写入 ${written.join('、')}';
+        final missing = <String>[
+          if (!resolved.hasCover) '封面',
+          if (!resolved.hasLyrics) '歌词',
+        ];
+        if (missing.isNotEmpty) {
+          warning = '${missing.join('、')}暂未取得，已写入其余标签';
+        }
+      } else if (result.unsupported) {
+        summary = '基础标签（曲名/歌手/专辑）';
+        warning =
+            '${result.format.toUpperCase()} 暂不支持内嵌封面/歌词，已写入系统音乐库基础信息';
+      } else {
+        warning = '未写入内嵌音乐标签（${result.skippedReason ?? '未知原因'}）';
+      }
+    } catch (e) {
+      debugPrint('[VipAudioSave] 写入音乐标签失败，继续保存音频: $e');
+      warning = '内嵌音乐标签写入失败，音频仍会正常保存';
+    }
+    return (summary: summary, warning: warning);
+  }
+
   /// 按用户手动选择的音质保存当前在线歌曲。
   ///
   /// [quality] 必须由下载面板的用户选择传入；缺失或不在已验证的五档内直接拒绝，
@@ -521,6 +593,8 @@ class VipAudioSaveService extends ChangeNotifier {
     _savedPath = null;
     _fileName = null;
     _error = null;
+    _metadataSummary = null;
+    _metadataWarning = null;
     _receivedBytes = 0;
     _totalBytes = 0;
     _cancelToken = null;
@@ -692,6 +766,12 @@ class VipAudioSaveService extends ChangeNotifier {
       _notify(operation, () {
         _stage = VipAudioSaveStage.publishing;
       });
+      final tagOutcome = await _embedAudioTags(partFile, song, extension);
+      if (operation != _operation) return VipAudioSaveResult.canceled();
+      _notify(operation, () {
+        _metadataSummary = tagOutcome.summary;
+        _metadataWarning = tagOutcome.warning;
+      });
       String savedPath;
       if (Platform.isAndroid) {
         final saved = await _channel.invokeMethod<String>('saveAudio', {
@@ -723,11 +803,15 @@ class VipAudioSaveService extends ChangeNotifier {
         _fileName = fileName;
         _receivedBytes = downloadedBytes;
         _totalBytes = downloadedBytes;
+        _metadataSummary = tagOutcome.summary;
+        _metadataWarning = tagOutcome.warning;
       });
       return VipAudioSaveResult.success(
         path: savedPath,
         fileName: fileName,
         qualityLabel: qualityLabel,
+        metadataSummary: tagOutcome.summary,
+        metadataWarning: tagOutcome.warning,
       );
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {

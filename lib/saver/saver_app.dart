@@ -6,17 +6,22 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import '../data/models/song.dart';
 import '../modules/update/github_release_client.dart';
 import '../modules/update/update_check_service.dart';
+import '../core/services/output_mode_coordinator.dart';
 import '../services/kugou_api/kugou_identity.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
 import 'saver_account_avatar.dart';
+import 'saver_account_stats.dart';
+import 'saver_account_stats_view.dart';
 import 'saver_auth.dart';
 import 'saver_batch_save_dialog.dart';
 import 'saver_favorites.dart';
 import 'saver_favorites_view.dart';
 import 'saver_identity_switch.dart';
 import 'saver_login_page.dart';
+import 'saver_media_notification.dart';
 import 'saver_now_playing.dart';
+import 'saver_output_mode.dart';
 import 'saver_player.dart';
 import 'saver_profile.dart';
 import 'saver_release.dart';
@@ -79,8 +84,11 @@ class _SaverHomePageState extends State<SaverHomePage> {
   final TextEditingController _searchCtrl = TextEditingController();
   late final SaverAuthController _auth;
   late final SaverProfileController _profile;
+  late final SaverAccountStatsController _accountStats;
   late final SaverFavoritesController _favorites;
+  late final SaverOutputModeController _outputMode;
   late final SaverPlayerController _player;
+  late final SaverMediaNotificationBridge _mediaNotification;
   late final Future<void> _authReady;
   late final UpdateCheckService _updateCheckService;
   Timer? _updateCheckTimer;
@@ -98,9 +106,20 @@ class _SaverHomePageState extends State<SaverHomePage> {
     super.initState();
     _auth = SaverAuthController();
     _profile = SaverProfileController(api: _api);
+    _accountStats = SaverAccountStatsController(api: _api);
     _favorites = SaverFavoritesController(api: _api);
     _auth.addListener(_handleAuthChanged);
-    _player = SaverPlayerController(api: _api);
+    _outputMode = SaverOutputModeController();
+    _player = SaverPlayerController(api: _api, outputMode: _outputMode);
+    if (_outputMode.supported) {
+      OutputModeCoordinator.instance.rebuildRequester =
+          _player.rebuildOutputForModeChange;
+    }
+    unawaited(_outputMode.init());
+    _mediaNotification = SaverMediaNotificationBridge(
+      player: _player,
+      favorites: _favorites,
+    )..start();
     _authReady = _auth.initialize().whenComplete(() {
       if (mounted) _handleAuthChanged();
     });
@@ -122,8 +141,14 @@ class _SaverHomePageState extends State<SaverHomePage> {
     _searchGeneration++;
     _updateCheckTimer?.cancel();
     _auth.removeListener(_handleAuthChanged);
+    _mediaNotification.dispose();
     _player.dispose();
+    if (_outputMode.supported) {
+      OutputModeCoordinator.instance.rebuildRequester = null;
+    }
+    _outputMode.dispose();
     _favorites.dispose();
+    _accountStats.dispose();
     _profile.dispose();
     _auth.dispose();
     _searchCtrl.dispose();
@@ -134,6 +159,11 @@ class _SaverHomePageState extends State<SaverHomePage> {
   void _handleAuthChanged() {
     if (!mounted) return;
     _profile.syncFromAuth(
+      loggedIn: _auth.loggedIn,
+      userid: _auth.userid,
+      identity: _auth.identity,
+    );
+    _accountStats.syncFromAuth(
       loggedIn: _auth.loggedIn,
       userid: _auth.userid,
       identity: _auth.identity,
@@ -232,7 +262,9 @@ class _SaverHomePageState extends State<SaverHomePage> {
 
   Future<void> _openSettings() async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const SaverSettingsPage()),
+      MaterialPageRoute(
+        builder: (_) => SaverSettingsPage(outputMode: _outputMode),
+      ),
     );
   }
 
@@ -335,6 +367,7 @@ class _SaverHomePageState extends State<SaverHomePage> {
           player: _player,
           favorites: _favorites,
           onSave: _saveSong,
+          outputMode: _outputMode,
         ),
       ),
     );
@@ -404,7 +437,10 @@ class _SaverHomePageState extends State<SaverHomePage> {
   }
 
   void _showAccountSheet() {
-    if (_auth.loggedIn) unawaited(_profile.refresh());
+    if (_auth.loggedIn) {
+      unawaited(_profile.refresh());
+      if (!_accountStats.loading) unawaited(_accountStats.refresh());
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -425,9 +461,10 @@ class _SaverHomePageState extends State<SaverHomePage> {
                     ? 'VIP 凭证已就绪，可保存无损及以上音频'
                     : '未取得 VIP 凭证；请刷新重试，或退出后改用手机验证码登录';
             return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                child: Column(
+              child: SingleChildScrollView(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -494,6 +531,13 @@ class _SaverHomePageState extends State<SaverHomePage> {
                     if (_auth.lastError != null) ...[
                       const SizedBox(height: 10),
                       Text(_auth.lastError!, style: textTheme.bodySmall?.copyWith(color: scheme.error)),
+                    ],
+                    if (loggedIn) ...[
+                      const SizedBox(height: 14),
+                      SaverAccountStatsView(
+                        controller: _accountStats,
+                        compact: true,
+                      ),
                     ],
                     if (loggedIn) ...[
                       const SizedBox(height: 12),
@@ -584,6 +628,7 @@ class _SaverHomePageState extends State<SaverHomePage> {
                     TextButton(onPressed: () => Navigator.of(sheetContext).pop(), child: const Text('关闭')),
                   ],
                 ),
+              ),
               ),
             );
           },

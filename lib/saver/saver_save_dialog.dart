@@ -330,11 +330,13 @@ class _SaverSaveDialogState extends State<SaverSaveDialog> {
         return const [
           LinearProgressIndicator(),
           SizedBox(height: 14),
-          Text('下载完成，正在保存到系统音乐库…', textAlign: TextAlign.center),
+          Text('下载完成，正在写入音乐标签并保存到系统音乐库…', textAlign: TextAlign.center),
         ];
       case VipAudioSaveStage.completed:
         final quality = _service.qualityLabel;
         final fileName = _service.fileName;
+        final metadataSummary = _service.metadataSummary;
+        final metadataWarning = _service.metadataWarning;
         return [
           Icon(Icons.check_circle_rounded, size: 52, color: scheme.primary),
           const SizedBox(height: 12),
@@ -344,6 +346,34 @@ class _SaverSaveDialogState extends State<SaverSaveDialog> {
           if (fileName != null) ...[
             const SizedBox(height: 6),
             SelectableText(fileName, textAlign: TextAlign.center, style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+          ],
+          if (metadataSummary != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.sell_outlined, size: 16, color: scheme.primary),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '元数据：$metadataSummary',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (metadataWarning != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              metadataWarning,
+              textAlign: TextAlign.center,
+              style: textTheme.bodySmall?.copyWith(color: scheme.tertiary),
+            ),
           ],
           const SizedBox(height: 12),
           Text('已写入 Music/MD3Music，第三方播放器可直接扫描播放。仅供个人离线使用，请勿传播或商用。', textAlign: TextAlign.center, style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),

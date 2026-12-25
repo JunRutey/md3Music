@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/services/app_icon_service.dart';
 import '../data/repositories/settings_repository.dart';
+import 'saver_output_mode.dart';
 import 'saver_release.dart';
 
 /// 音频保存器的设置页。
@@ -20,6 +21,7 @@ class SaverSettingsPage extends StatefulWidget {
     this.applyIcon,
     this.openUpdatePage,
     this.version,
+    this.outputMode,
   });
 
   /// 测试注入点；生产环境使用默认仓库实现。
@@ -27,6 +29,7 @@ class SaverSettingsPage extends StatefulWidget {
   final Future<bool> Function(String mode)? applyIcon;
   final Future<bool> Function(Uri uri)? openUpdatePage;
   final String? version;
+  final SaverOutputModeController? outputMode;
 
   @override
   State<SaverSettingsPage> createState() => _SaverSettingsPageState();
@@ -52,6 +55,12 @@ class _SaverSettingsPageState extends State<SaverSettingsPage> {
     super.initState();
     _settings = widget.settings ?? SettingsRepository();
     unawaited(_load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final outputMode = widget.outputMode;
+      if (mounted && outputMode != null && outputMode.supported) {
+        unawaited(outputMode.refresh());
+      }
+    });
   }
 
   Future<void> _load() async {
@@ -99,6 +108,30 @@ class _SaverSettingsPageState extends State<SaverSettingsPage> {
       });
       _showMessage('保存设置失败，请重试');
     }
+  }
+
+  Future<void> _setUsbExclusive(bool value) async {
+    final mode = widget.outputMode;
+    if (mode == null || mode.busy) return;
+    final ok = await mode.setEnabled(value);
+    if (!mounted) return;
+    if (!ok) {
+      _showMessage(mode.lastError ?? 'USB 独占切换失败，已恢复系统输出');
+      return;
+    }
+    _showMessage(value ? 'USB 独占输出已开启' : '已恢复系统输出');
+  }
+
+  Future<void> _setUsbViaSystem(bool value) async {
+    final mode = widget.outputMode;
+    if (mode == null || mode.busy) return;
+    final ok = await mode.setViaSystem(value);
+    if (!mounted) return;
+    if (!ok) {
+      _showMessage(mode.lastError ?? '切换输出方案失败');
+      return;
+    }
+    _showMessage(value ? '已改用系统 Direct PCM' : '已改用 USB 独占直写');
   }
 
   Future<void> _pickAppIcon() async {
@@ -280,6 +313,44 @@ class _SaverSettingsPageState extends State<SaverSettingsPage> {
                     ],
                   ],
                 ),
+                if (widget.outputMode != null && widget.outputMode!.supported) ...[
+                  const SizedBox(height: 20),
+                  _SectionLabel('音频输出', scheme: scheme, textTheme: textTheme),
+                  ListenableBuilder(
+                    listenable: widget.outputMode!,
+                    builder: (context, _) {
+                      final mode = widget.outputMode!;
+                      return _SettingsCard(
+                        scheme: scheme,
+                        children: [
+                          SwitchListTile(
+                            key: const Key('saver-setting-usb-exclusive'),
+                            secondary: const Icon(Icons.usb_rounded),
+                            title: const Text('USB 独占输出'),
+                            subtitle: Text(mode.statusText),
+                            value: mode.enabled,
+                            onChanged: mode.busy || (!mode.enabled && !mode.canEnable)
+                                ? null
+                                : (value) => unawaited(_setUsbExclusive(value)),
+                          ),
+                          if (mode.enabled) ...[
+                            const Divider(height: 1, indent: 72),
+                            SwitchListTile(
+                              key: const Key('saver-setting-usb-direct-pcm'),
+                              secondary: const Icon(Icons.tune_rounded),
+                              title: const Text('使用系统 Direct PCM'),
+                              subtitle: const Text('兼容性更好；关闭时走 USB 独占直写'),
+                              value: mode.viaSystem,
+                              onChanged: mode.busy
+                                  ? null
+                                  : (value) => unawaited(_setUsbViaSystem(value)),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+                ],
                 const SizedBox(height: 20),
                 _SectionLabel('关于', scheme: scheme, textTheme: textTheme),
                 _SettingsCard(

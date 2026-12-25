@@ -4,8 +4,17 @@ import 'package:flutter/material.dart';
 
 import '../data/models/song.dart';
 import 'saver_favorites.dart';
+import 'saver_lyrics_view.dart';
+import 'saver_output_mode.dart';
 import 'saver_player.dart';
 import 'saver_song_artwork.dart';
+
+IconData _saverPlayModeIcon(SaverPlayMode mode) => switch (mode) {
+  SaverPlayMode.order => Icons.playlist_play_rounded,
+  SaverPlayMode.repeatAll => Icons.repeat_rounded,
+  SaverPlayMode.repeatOne => Icons.repeat_one_rounded,
+  SaverPlayMode.shuffle => Icons.shuffle_rounded,
+};
 
 String saverFormatDuration(Duration value) {
   final totalSeconds = value.inSeconds.clamp(0, 359999);
@@ -217,22 +226,33 @@ class SaverMiniPlayerBar extends StatelessWidget {
   }
 }
 
-/// 展开播放页：保留原 MD3 播放器的封面、歌名歌手、进度、三键切歌、
-/// 红心收藏与播放列表；不包含歌词、MV、音效、投屏、评论、倍速等扩展功能。
-class SaverNowPlayingPage extends StatelessWidget {
+/// 展开播放页：沿用保存器的 Material 3 视觉，在封面与同步歌词之间切换，
+/// 并提供进度、三键切歌、播放模式、红心收藏与可编辑播放列表。
+class SaverNowPlayingPage extends StatefulWidget {
   const SaverNowPlayingPage({
     super.key,
     required this.player,
     required this.favorites,
     required this.onSave,
+    this.outputMode,
   });
 
   final SaverPlayerController player;
   final SaverFavoritesController favorites;
   final Future<void> Function(Song song) onSave;
+  final SaverOutputModeController? outputMode;
+
+  @override
+  State<SaverNowPlayingPage> createState() => _SaverNowPlayingPageState();
+}
+
+class _SaverNowPlayingPageState extends State<SaverNowPlayingPage> {
+  bool _showLyrics = true;
 
   @override
   Widget build(BuildContext context) {
+    final player = widget.player;
+    final favorites = widget.favorites;
     return ListenableBuilder(
       listenable: Listenable.merge([player, favorites]),
       builder: (context, _) {
@@ -255,9 +275,28 @@ class SaverNowPlayingPage extends StatelessWidget {
               ),
             ),
             actions: [
+              if (widget.outputMode != null && widget.outputMode!.supported)
+                ListenableBuilder(
+                  listenable: widget.outputMode!,
+                  builder: (context, _) {
+                    final mode = widget.outputMode!;
+                    return IconButton(
+                      key: const Key('saver-now-playing-output-mode'),
+                      onPressed: () => unawaited(
+                        showSaverOutputModeSheet(context, mode),
+                      ),
+                      tooltip: mode.enabled
+                          ? '音频输出：${mode.statusLabel}'
+                          : 'USB 独占输出',
+                      icon: Icon(
+                        mode.enabled ? Icons.usb_rounded : Icons.usb_outlined,
+                      ),
+                    );
+                  },
+                ),
               if (song != null)
                 IconButton(
-                  onPressed: () => unawaited(onSave(song)),
+                  onPressed: () => unawaited(widget.onSave(song)),
                   tooltip: '保存高品质音频',
                   icon: const Icon(Icons.save_alt_rounded),
                 ),
@@ -288,6 +327,11 @@ class SaverNowPlayingPage extends StatelessWidget {
                     player: player,
                     favorites: favorites,
                     song: song,
+                    showLyrics: _showLyrics,
+                    onShowLyricsChanged: (value) {
+                      if (value == _showLyrics) return;
+                      setState(() => _showLyrics = value);
+                    },
                   ),
           ),
         );
@@ -301,11 +345,15 @@ class _SaverNowPlayingBody extends StatelessWidget {
     required this.player,
     required this.favorites,
     required this.song,
+    required this.showLyrics,
+    required this.onShowLyricsChanged,
   });
 
   final SaverPlayerController player;
   final SaverFavoritesController favorites;
   final Song song;
+  final bool showLyrics;
+  final ValueChanged<bool> onShowLyricsChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -330,69 +378,150 @@ class _SaverNowPlayingBody extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final coverSize = (constraints.maxWidth - 12)
-                  .clamp(210.0, 336.0)
-                  .toDouble();
-              return Center(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 260),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  child: Container(
-                    key: ValueKey<String>('cover-${song.id}'),
-                    width: coverSize,
-                    height: coverSize,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(30),
-                      boxShadow: [
-                        BoxShadow(
-                          color: scheme.shadow.withValues(alpha: 0.24),
-                          blurRadius: 32,
-                          offset: const Offset(0, 16),
+          Center(
+            child: SegmentedButton<bool>(
+              key: const Key('saver-now-playing-stage'),
+              segments: const [
+                ButtonSegment<bool>(
+                  value: true,
+                  icon: Icon(Icons.lyrics_outlined, size: 18),
+                  label: Text('歌词'),
+                ),
+                ButtonSegment<bool>(
+                  value: false,
+                  icon: Icon(Icons.album_outlined, size: 18),
+                  label: Text('封面'),
+                ),
+              ],
+              selected: {showLyrics},
+              showSelectedIcon: false,
+              onSelectionChanged: (selection) => onShowLyricsChanged(selection.first),
+            ),
+          ),
+          const SizedBox(height: 18),
+          if (showLyrics) ...[
+            Row(
+              children: [
+                SaverSongArtwork(
+                  artworkUri: song.artworkUri,
+                  size: 64,
+                  borderRadius: 18,
+                  highResolution: true,
+                  iconSize: 30,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        song.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        song.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                      if (song.album.trim().isNotEmpty && song.album != '未知专辑') ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          song.album,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant.withValues(alpha: 0.86),
+                          ),
                         ),
                       ],
-                    ),
-                    child: SaverSongArtwork(
-                      artworkUri: song.artworkUri,
-                      size: coverSize,
-                      borderRadius: 30,
-                      highResolution: true,
-                      iconSize: 74,
-                    ),
+                    ],
                   ),
                 ),
-              );
-            },
-          ),
-          const SizedBox(height: 26),
-          Text(
-            song.displayName,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            song.artist,
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: textTheme.titleMedium?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-          if (song.album.trim().isNotEmpty && song.album != '未知专辑') ...[
-            const SizedBox(height: 2),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              key: ValueKey<String>('saver-lyrics-stage-${song.id}'),
+              height: 320,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.55),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SaverLyricsPanel(player: player, height: 320),
+            ),
+          ] else ...[
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final coverSize = (constraints.maxWidth - 12)
+                    .clamp(210.0, 336.0)
+                    .toDouble();
+                return Center(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 260),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    child: Container(
+                      key: ValueKey<String>('cover-${song.id}'),
+                      width: coverSize,
+                      height: coverSize,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(30),
+                        boxShadow: [
+                          BoxShadow(
+                            color: scheme.shadow.withValues(alpha: 0.24),
+                            blurRadius: 32,
+                            offset: const Offset(0, 16),
+                          ),
+                        ],
+                      ),
+                      child: SaverSongArtwork(
+                        artworkUri: song.artworkUri,
+                        size: coverSize,
+                        borderRadius: 30,
+                        highResolution: true,
+                        iconSize: 74,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 26),
             Text(
-              song.album,
+              song.displayName,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              song.artist,
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.86),
-              ),
+              style: textTheme.titleMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
+            if (song.album.trim().isNotEmpty && song.album != '未知专辑') ...[
+              const SizedBox(height: 2),
+              Text(
+                song.album,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.86),
+                ),
+              ),
+            ],
           ],
           const SizedBox(height: 16),
           Row(
@@ -485,6 +614,19 @@ class _SaverNowPlayingBody extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 22),
+          Center(
+            child: TextButton.icon(
+              key: const Key('saver-play-mode-button'),
+              onPressed: () => unawaited(player.cyclePlayMode()),
+              icon: Icon(_saverPlayModeIcon(player.playMode), size: 19),
+              label: Text('${player.playMode.label} · 点击切换'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           Center(
             child: Text(
               player.hasNext || player.hasPrevious
@@ -713,7 +855,144 @@ class _RoundAction extends StatelessWidget {
   }
 }
 
-/// 极简播放队列面板：只显示当前队列、当前曲目标记与点选切歌。
+/// 音频输出面板：USB 独占开关、系统 Direct PCM 方案与设备状态。
+Future<void> showSaverOutputModeSheet(
+  BuildContext context,
+  SaverOutputModeController mode,
+) {
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheetContext) {
+      return ListenableBuilder(
+        listenable: mode,
+        builder: (context, _) {
+          final scheme = Theme.of(context).colorScheme;
+          final textTheme = Theme.of(context).textTheme;
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.usb_rounded,
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          '音频输出',
+                          style: textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      Chip(
+                        label: Text(mode.statusLabel),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    mode.statusText,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: mode.lastError != null
+                          ? scheme.error
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        SwitchListTile(
+                          key: const Key('saver-output-usb-switch'),
+                          secondary: const Icon(Icons.usb_rounded),
+                          title: const Text('USB 独占输出'),
+                          subtitle: Text(
+                            mode.deviceConnected
+                                ? '已检测到 USB 音频设备'
+                                : '请连接 USB DAC 后再开启',
+                          ),
+                          value: mode.enabled,
+                          onChanged: mode.busy || (!mode.enabled && !mode.canEnable)
+                              ? null
+                              : (value) => unawaited(
+                                  mode.setEnabled(value).then((_) {}),
+                                ),
+                        ),
+                        if (mode.enabled) ...[
+                          const Divider(height: 1, indent: 72),
+                          SwitchListTile(
+                            key: const Key('saver-output-direct-pcm-switch'),
+                            secondary: const Icon(Icons.tune_rounded),
+                            title: const Text('使用系统 Direct PCM'),
+                            subtitle: const Text('兼容性更好；关闭时走 USB 独占直写'),
+                            value: mode.viaSystem,
+                            onChanged: mode.busy
+                                ? null
+                                : (value) => unawaited(
+                                    mode.setViaSystem(value).then((_) {}),
+                                  ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: mode.busy
+                              ? null
+                              : () => unawaited(mode.refresh()),
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('刷新设备状态'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: () => Navigator.of(sheetContext).pop(),
+                          child: const Text('完成'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
+/// 可编辑播放列表面板：播放模式、拖动排序、移除歌曲与点选切歌。
 Future<void> showSaverQueueSheet(
   BuildContext context, {
   required SaverPlayerController player,
@@ -755,6 +1034,26 @@ Future<void> showSaverQueueSheet(
                     ],
                   ),
                 ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      for (final mode in SaverPlayMode.values)
+                        ChoiceChip(
+                          key: ValueKey<String>('saver-queue-mode-${mode.name}'),
+                          avatar: Icon(_saverPlayModeIcon(mode), size: 17),
+                          label: Text(mode.label),
+                          selected: player.playMode == mode,
+                          onSelected: (_) => unawaited(player.setPlayMode(mode)),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                    ],
+                  ),
+                ),
                 Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.5)),
                 if (queue.isEmpty)
                   Padding(
@@ -776,21 +1075,29 @@ Future<void> showSaverQueueSheet(
                   )
                 else
                   Flexible(
-                    child: ListView.separated(
+                    child: ReorderableListView.builder(
+                      buildDefaultDragHandles: false,
                       shrinkWrap: true,
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                       itemCount: queue.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 4),
+                      onReorder: (oldIndex, newIndex) {
+                        var target = newIndex;
+                        if (target > oldIndex) target -= 1;
+                        unawaited(player.move(oldIndex, target));
+                      },
                       itemBuilder: (context, index) {
                         final item = queue[index];
                         final current = index == player.currentIndex;
-                        return Material(
-                          color: current
-                              ? scheme.secondaryContainer.withValues(alpha: 0.72)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(14),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
+                        return Padding(
+                          key: ValueKey<String>('saver-queue-item-${item.id}'),
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Material(
+                            color: current
+                                ? scheme.secondaryContainer.withValues(alpha: 0.72)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(14),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
                             onTap: () {
                               Navigator.of(sheetContext).pop();
                               if (!current) unawaited(player.playAt(index));
@@ -830,15 +1137,41 @@ Future<void> showSaverQueueSheet(
                                     ),
                                   ),
                                   if (current)
-                                    Icon(
-                                      player.playing
-                                          ? Icons.graphic_eq_rounded
-                                          : Icons.volume_up_rounded,
-                                      color: scheme.primary,
-                                      semanticLabel: '当前播放',
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 4, right: 2),
+                                      child: Icon(
+                                        player.playing
+                                            ? Icons.graphic_eq_rounded
+                                            : Icons.volume_up_rounded,
+                                        color: scheme.primary,
+                                        semanticLabel: '当前播放',
+                                      ),
                                     ),
+                                  IconButton(
+                                    key: ValueKey<String>(
+                                      'saver-queue-remove-${item.id}',
+                                    ),
+                                    onPressed: () => unawaited(player.removeAt(index)),
+                                    tooltip: '从播放列表移除',
+                                    icon: const Icon(Icons.remove_circle_outline_rounded, size: 21),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  Tooltip(
+                                    message: '拖动调整顺序',
+                                    child: ReorderableDragStartListener(
+                                      index: index,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: Icon(
+                                          Icons.drag_handle_rounded,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ],
                               ),
+                            ),
                             ),
                           ),
                         );

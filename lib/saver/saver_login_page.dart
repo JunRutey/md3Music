@@ -46,10 +46,16 @@ class SaverLoginPage extends StatefulWidget {
 }
 
 class _SaverLoginPageState extends State<SaverLoginPage> {
-  late final KugouIdentity _identity;
+  /// 本次登录使用的身份。可在登录页内切换；切换后旧身份的验证码、二维码
+  /// 与在途请求全部作废，因此它不是 final。
+  late KugouIdentity _identity;
   final _phoneCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
   int _mode = 0; // 0=手机验证码，1=酷狗扫码
+
+  /// 身份代次：每次切换身份递增。验证码发送、手机登录与 adoptLogin 都用
+  /// 它判断响应是否仍属于当前身份，避免旧身份的迟到响应更新 UI 或写入凭证。
+  int _identityEpoch = 0;
 
   bool _sending = false;
   bool _loggingIn = false;
@@ -81,6 +87,49 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
     super.dispose();
   }
 
+  /// 手机验证码链路（发送 / 登录 / adoptLogin）的响应是否仍属于当前身份。
+  bool _isCurrentFlow(KugouIdentity identity, int epoch) {
+    return mounted && identity == _identity && epoch == _identityEpoch;
+  }
+
+  /// 二维码链路（获取 key / 创建 / 轮询 / adoptLogin）的响应是否仍属于当前身份。
+  bool _isCurrentQrFlow(int generation, KugouIdentity identity, int epoch) {
+    return _isCurrentFlow(identity, epoch) && generation == _qrGeneration;
+  }
+
+  /// 在登录页内切换登录身份。
+  ///
+  /// 验证码与二维码都绑定身份，因此切换时必须重置整个登录流程：
+  /// 取消倒计时与轮询定时器、递增二维码代次与身份代次、清空二维码与旧验证码、
+  /// 复位 loading 标志，防止旧身份的迟到响应污染新身份界面或调用 adoptLogin。
+  void _selectIdentity(KugouIdentity next) {
+    if (next == _identity) return;
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    _qrTimer?.cancel();
+    _qrTimer = null;
+    _qrPollInFlight = false;
+    _qrGeneration++;
+    _identityEpoch++;
+    _codeCtrl.clear();
+    final reloadQr = _mode == 1;
+    setState(() {
+      _identity = next;
+      _sending = false;
+      _loggingIn = false;
+      _countdown = 0;
+      _error = null;
+      _status = _mode == 0 ? '输入手机号并获取验证码' : '请使用酷狗音乐 App 扫码';
+      _qrLoading = false;
+      _qrBytes = null;
+      _qrExpired = false;
+      _qrStatus = '正在生成二维码…';
+    });
+    // 扫码模式下立即用新身份重新加载二维码；验证码模式保持当前表单，
+    // 由用户重新获取绑定新身份的验证码。
+    if (reloadQr) unawaited(_loadQr());
+  }
+
   void _switchMode(int next) {
     if (next == _mode) return;
     _qrTimer?.cancel();
@@ -97,11 +146,11 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
     if (next == 1) unawaited(_loadQr());
   }
 
-  void _startCountdown() {
+  void _startCountdown(int epoch) {
     _countdown = 60;
     _countdownTimer?.cancel();
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
+      if (!mounted || epoch != _identityEpoch) {
         timer.cancel();
         return;
       }
@@ -113,6 +162,7 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
   }
 
   Future<void> _sendCode() async {
+    if (_sending || _loggingIn) return;
     final phone = _phoneCtrl.text.trim();
     if (!RegExp(r'^1\d{10}$').hasMatch(phone)) {
       setState(() {
@@ -121,6 +171,8 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       });
       return;
     }
+    final identity = _identity;
+    final epoch = _identityEpoch;
     setState(() {
       _sending = true;
       _error = null;
@@ -129,15 +181,15 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
     try {
       final res = await widget.auth.api.sendLoginCaptcha(
         phone,
-        identity: _identity,
+        identity: identity,
       );
-      if (!mounted) return;
+      if (!_isCurrentFlow(identity, epoch)) return;
       if (res?['status'] == 1) {
         setState(() {
           _status = '验证码已发送';
           _error = null;
         });
-        _startCountdown();
+        _startCountdown(epoch);
       } else {
         setState(() {
           _error = res?['error_msg']?.toString() ?? res?['msg']?.toString() ?? '验证码发送失败，请稍后重试';
@@ -145,18 +197,23 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!_isCurrentFlow(identity, epoch)) return;
       setState(() {
         _error = '验证码发送失败，请检查网络后重试';
         _status = '';
       });
     } finally {
-      if (mounted) setState(() => _sending = false);
+      // 身份已切换时由切换逻辑复位 loading，旧响应不得再改写新身份的状态。
+      if (_isCurrentFlow(identity, epoch)) {
+        setState(() => _sending = false);
+      }
     }
   }
 
   Future<void> _loginWithPhone() async {
     if (_loggingIn) return;
+    final identity = _identity;
+    final epoch = _identityEpoch;
     final phone = _phoneCtrl.text.trim();
     final code = _codeCtrl.text.trim();
     if (!RegExp(r'^1\d{10}$').hasMatch(phone)) {
@@ -182,9 +239,9 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       final res = await widget.auth.api.loginByCellphone(
         phone,
         code,
-        identity: _identity,
+        identity: identity,
       );
-      if (!mounted) return;
+      if (!_isCurrentFlow(identity, epoch)) return;
       if (res == null) {
         setState(() {
           _error = '登录请求失败，请检查网络或稍后重试';
@@ -217,9 +274,9 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
           userid: userid,
           vipToken: vipToken,
           t1: t1,
-          identity: _identity,
+          identity: identity,
         );
-        if (!mounted) return;
+        if (!_isCurrentFlow(identity, epoch)) return;
         if (ok) {
           Navigator.of(context).pop(true);
         } else {
@@ -235,18 +292,22 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!_isCurrentFlow(identity, epoch)) return;
       setState(() {
         _error = '登录失败，请检查网络后重试';
         _status = '';
       });
     } finally {
-      if (mounted) setState(() => _loggingIn = false);
+      if (_isCurrentFlow(identity, epoch)) {
+        setState(() => _loggingIn = false);
+      }
     }
   }
 
   Future<void> _loadQr() async {
     final generation = ++_qrGeneration;
+    final identity = _identity;
+    final epoch = _identityEpoch;
     _qrTimer?.cancel();
     _qrTimer = null;
     _qrPollInFlight = false;
@@ -258,8 +319,8 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       _qrStatus = '正在生成二维码…';
     });
     try {
-      final key = await widget.auth.api.getLoginQrKey(identity: _identity);
-      if (!mounted || generation != _qrGeneration) return;
+      final key = await widget.auth.api.getLoginQrKey(identity: identity);
+      if (!_isCurrentQrFlow(generation, identity, epoch)) return;
       final qrKey = key?.qrcode;
       if (qrKey == null || qrKey.isEmpty) {
         setState(() {
@@ -271,9 +332,9 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       }
       final created = await widget.auth.api.createLoginQr(
         qrKey,
-        identity: _identity,
+        identity: identity,
       );
-      if (!mounted || generation != _qrGeneration) return;
+      if (!_isCurrentQrFlow(generation, identity, epoch)) return;
       final bytes = _decodeBase64Image(created?.base64);
       if (bytes == null) {
         setState(() {
@@ -288,9 +349,9 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
         _qrBytes = bytes;
         _qrStatus = '请用酷狗音乐 App 扫码登录';
       });
-      _startQrPolling(generation, qrKey);
+      _startQrPolling(generation, qrKey, identity, epoch);
     } catch (e) {
-      if (!mounted || generation != _qrGeneration) return;
+      if (!_isCurrentQrFlow(generation, identity, epoch)) return;
       setState(() {
         _qrLoading = false;
         _qrExpired = true;
@@ -299,10 +360,15 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
     }
   }
 
-  void _startQrPolling(int generation, String qrKey) {
+  void _startQrPolling(
+    int generation,
+    String qrKey,
+    KugouIdentity identity,
+    int epoch,
+  ) {
     _qrTimer?.cancel();
     _qrTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
-      if (!mounted || generation != _qrGeneration || _mode != 1) {
+      if (!_isCurrentQrFlow(generation, identity, epoch) || _mode != 1) {
         timer.cancel();
         return;
       }
@@ -311,25 +377,43 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
       try {
         final result = await widget.auth.api.checkLoginQr(
           qrKey,
-          identity: _identity,
+          identity: identity,
         );
-        if (!mounted || generation != _qrGeneration) return;
+        if (!_isCurrentQrFlow(generation, identity, epoch)) return;
         if (result == null) return;
-        await _handleQrResult(timer, result);
+        await _handleQrResult(
+          timer,
+          result,
+          generation: generation,
+          identity: identity,
+          epoch: epoch,
+        );
       } catch (e) {
-        if (!mounted || generation != _qrGeneration) return;
+        if (!_isCurrentQrFlow(generation, identity, epoch)) return;
         timer.cancel();
         setState(() {
           _qrExpired = true;
           _qrStatus = '扫码状态检查失败，请刷新二维码';
         });
       } finally {
-        _qrPollInFlight = false;
+        // 只有仍属于当前二维码代次时才归还 in-flight 标志：
+        // 旧身份迟到的响应不能把新身份正在进行的轮询误标为空闲。
+        if (generation == _qrGeneration) _qrPollInFlight = false;
       }
     });
   }
 
-  Future<void> _handleQrResult(Timer timer, KugouQrCheck result) async {
+  Future<void> _handleQrResult(
+    Timer timer,
+    KugouQrCheck result, {
+    required int generation,
+    required KugouIdentity identity,
+    required int epoch,
+  }) async {
+    if (!_isCurrentQrFlow(generation, identity, epoch) || _mode != 1) {
+      timer.cancel();
+      return;
+    }
     final status = result.status;
     if (status == 4) {
       final token = result.token;
@@ -349,9 +433,9 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
         userid: userid,
         vipToken: result.vipToken,
         t1: result.t1,
-        identity: _identity,
+        identity: identity,
       );
-      if (!mounted) return;
+      if (!_isCurrentQrFlow(generation, identity, epoch)) return;
       if (ok) {
         Navigator.of(context).pop(true);
       } else {
@@ -398,15 +482,42 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
                       color: scheme.secondaryContainer.withValues(alpha: 0.6),
                       borderRadius: BorderRadius.circular(16),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Icon(Icons.info_outline_rounded, color: scheme.onSecondaryContainer),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            '当前登录身份：${_identity.label}。登录仅用于获取酷狗会话与有效 VIP 高品质保存凭证。',
-                            style: textTheme.bodyMedium?.copyWith(color: scheme.onSecondaryContainer),
-                          ),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.info_outline_rounded, color: scheme.onSecondaryContainer),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                '将使用${_identity.label}身份登录；两种身份凭证相互独立。',
+                                style: textTheme.bodyMedium?.copyWith(color: scheme.onSecondaryContainer),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        SegmentedButton<KugouIdentity>(
+                          key: const Key('saver-login-identity'),
+                          segments: const [
+                            ButtonSegment(
+                              value: KugouIdentity.lite,
+                              label: Text('概念版', key: Key('saver-login-identity-lite')),
+                            ),
+                            ButtonSegment(
+                              value: KugouIdentity.standard,
+                              label: Text('标准版', key: Key('saver-login-identity-standard')),
+                            ),
+                          ],
+                          selected: {_identity},
+                          onSelectionChanged: (selected) => _selectIdentity(selected.first),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          '标准版不提供概念版专属功能；切换身份后需重新获取验证码或扫码。',
+                          style: textTheme.bodySmall?.copyWith(color: scheme.onSecondaryContainer),
                         ),
                       ],
                     ),
