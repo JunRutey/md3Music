@@ -34,7 +34,7 @@ class _ReleaseClient extends GithubReleaseClient {
     return ReleaseInfo.fromTag(
       tagName: 'v6.1.0',
       htmlUrl: 'https://github.com/zzyoxml/md3Music/releases/tag/v6.1.0',
-      windowsZipUrl: 'https://github.com/zzyoxml/md3Music/update.zip',
+      windowsMsiUrl: 'https://github.com/zzyoxml/md3Music/update.msi',
     );
   }
 }
@@ -166,7 +166,7 @@ void main() {
     expect(
       WindowsUpdateService.mirrorDownloadUris(
         'https://github.com/zzyoxml/md3Music/releases/download/v6.1.0/'
-        'md3music-windows-6.1.0.zip',
+        'md3music-windows-6.1.0.msi',
       ).map((uri) => uri.host),
       ['gh.monlor.com', 'gh-proxy.com', 'fastgit.cc'],
     );
@@ -190,20 +190,20 @@ void main() {
     final release = ReleaseInfo.fromTag(
       tagName: 'v6.1.0',
       htmlUrl: 'https://github.com/zzyoxml/md3Music/releases/tag/v6.1.0',
-      windowsZipUrl:
+      windowsMsiUrl:
           'https://github.com/zzyoxml/md3Music/releases/download/v6.1.0/'
-          'md3music-windows-6.1.0.zip',
-      windowsZipSize: payload.length,
-      windowsZipDigest: 'sha256:$digest',
+          'md3music-windows-6.1.0.msi',
+      windowsMsiSize: payload.length,
+      windowsMsiDigest: 'sha256:$digest',
     );
 
     final archive = await service.download(release, onProgress: (_, _) {});
 
     expect(adapter.requestedUrls, [
       'https://gh.monlor.com/https://github.com/zzyoxml/md3Music/'
-          'releases/download/v6.1.0/md3music-windows-6.1.0.zip',
+          'releases/download/v6.1.0/md3music-windows-6.1.0.msi',
       'https://gh-proxy.com/https://github.com/zzyoxml/md3Music/'
-          'releases/download/v6.1.0/md3music-windows-6.1.0.zip',
+          'releases/download/v6.1.0/md3music-windows-6.1.0.msi',
     ]);
     expect(await archive.readAsBytes(), payload);
   });
@@ -211,7 +211,7 @@ void main() {
   test('拒绝非 GitHub HTTPS 下载地址', () {
     expect(
       () => WindowsUpdateService.mirrorDownloadUris(
-        'https://example.com/update.zip',
+        'https://example.com/update.msi',
       ),
       throwsStateError,
     );

@@ -12,7 +12,7 @@ import 'github_release_client.dart';
 import 'release_info.dart';
 import 'release_version.dart';
 
-/// Windows 便携版 Release 检查与更新包下载。
+/// Windows x64 MSI Release 检查与更新安装。
 class WindowsUpdateService {
   WindowsUpdateService({
     GithubReleaseClient? releases,
@@ -51,7 +51,7 @@ class WindowsUpdateService {
       if (!manual && !await _settings.getUpdateReminderEnabled()) return null;
 
       final release = await _releases.fetchLatestDetails();
-      if (release == null || release.windowsZipUrl == null) return null;
+      if (release == null || release.windowsMsiUrl == null) return null;
 
       final current = (await PackageInfo.fromPlatform()).version;
       if (!isNewerRelease(release.version, current)) return null;
@@ -71,8 +71,8 @@ class WindowsUpdateService {
     required void Function(int received, int total) onProgress,
     CancelToken? cancelToken,
   }) async {
-    final downloadUrl = release.windowsZipUrl;
-    if (downloadUrl == null) throw StateError('Release 没有 Windows ZIP 资产');
+    final downloadUrl = release.windowsMsiUrl;
+    if (downloadUrl == null) throw StateError('Release 没有 Windows MSI 资产');
     final mirrorUris = mirrorDownloadUris(downloadUrl);
 
     final tempDir = await getTemporaryDirectory();
@@ -80,7 +80,7 @@ class WindowsUpdateService {
       '${tempDir.path}${Platform.pathSeparator}md3music-update-${release.version}',
     ).create(recursive: true);
     final archive = File(
-      '${updateDir.path}${Platform.pathSeparator}md3music-windows-${release.version}.zip',
+      '${updateDir.path}${Platform.pathSeparator}md3music-windows-${release.version}.msi',
     );
     Object? lastError;
     for (final uri in mirrorUris) {
@@ -101,12 +101,12 @@ class WindowsUpdateService {
           ),
         );
 
-        if (release.windowsZipSize != null &&
-            await archive.length() != release.windowsZipSize) {
+        if (release.windowsMsiSize != null &&
+            await archive.length() != release.windowsMsiSize) {
           throw StateError('更新包大小校验失败');
         }
 
-        final expectedDigest = release.windowsZipDigest;
+        final expectedDigest = release.windowsMsiDigest;
         if (expectedDigest != null && expectedDigest.startsWith('sha256:')) {
           final actual = await sha256.bind(archive.openRead()).first;
           if (actual.toString().toLowerCase() !=
@@ -138,21 +138,13 @@ class WindowsUpdateService {
     throw StateError('所有更新镜像均下载失败或校验未通过：$lastError');
   }
 
-  /// 启动独立 PowerShell 更新进程，并在其准备好后安全退出当前程序。
+  /// 校验 MSI 后启动独立更新进程：交接就绪后由脚本等待本进程退出并运行 msiexec。
   Future<void> installAndExit(
-    File archive, {
+    File installer, {
     required String expectedVersion,
   }) async {
-    final executable = File(Platform.resolvedExecutable);
-    final targetDir = executable.parent;
-    final probe = File(
-      '${targetDir.path}${Platform.pathSeparator}.md3-update-write-check',
-    );
-    try {
-      await probe.writeAsString('');
-      await probe.delete();
-    } on FileSystemException {
-      throw StateError('当前程序目录没有写入权限，请把程序移到用户可写目录后重试');
+    if (!await installer.exists() || !installer.path.toLowerCase().endsWith('.msi')) {
+      throw StateError('更新安装包不是有效的 MSI 文件');
     }
 
     final tempDir = await getTemporaryDirectory();
@@ -164,7 +156,7 @@ class WindowsUpdateService {
     final ready = File('${script.path}.ready');
     final failed = File('${script.path}.failed');
     debugPrint(
-      '[WindowsUpdate] 启动安装器；更新日志：'
+      '[WindowsUpdate] 启动 MSI 更新器；更新日志：'
       '${tempDir.path}${Platform.pathSeparator}md3music-updater-$pid.log',
     );
     await script.writeAsBytes(utf8.encode('\uFEFF$_updaterScript'), flush: true);
@@ -181,10 +173,8 @@ class WindowsUpdateService {
         script.path,
         '-AppProcessId',
         '$pid',
-        '-ArchivePath',
-        archive.path,
-        '-TargetPath',
-        targetDir.path,
+        '-InstallerPath',
+        installer.path,
         '-ExpectedVersion',
         expectedVersion,
         '-StatusPath',
@@ -193,8 +183,6 @@ class WindowsUpdateService {
         ready.path,
       ],
       workingDirectory: tempDir.path,
-      // Windows PowerShell 在 Dart detached 模式下会在执行脚本前退出。
-      // 保留标准句柄，等脚本解压、校验并写回 ready 后才交接退出。
       mode: ProcessStartMode.normal,
     );
     final errors = StringBuffer();
@@ -210,10 +198,8 @@ class WindowsUpdateService {
     final deadline = DateTime.now().add(const Duration(minutes: 2));
     try {
       while (DateTime.now().isBefore(deadline)) {
-        // 就绪标记只创建一次，只检查存在性，不再反复读写同一个 JSON 文件。
-        // Windows 上热读 + Move-Item 覆盖会互相争锁，导致错误 32。
         if (await failed.exists()) {
-          throw StateError('更新包准备失败，当前版本未改动。日志：'
+          throw StateError('MSI 更新器准备失败，当前版本未退出。日志：'
               '${tempDir.path}${Platform.pathSeparator}md3music-updater-$pid.log');
         }
         if (await ready.exists()) return;
@@ -222,9 +208,8 @@ class WindowsUpdateService {
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      throw StateError('更新包准备超时，当前版本未退出、未覆盖，请重试');
+      throw StateError('MSI 更新器准备超时，当前版本未退出、未安装，请重试');
     } catch (_) {
-      // 交接失败时取消该安装器，避免用户重试后残留多个等待退出的更新进程。
       updater.kill();
       rethrow;
     }
@@ -266,20 +251,18 @@ class WindowsUpdateService {
   static const String _updaterScript = r'''
 param(
   [Parameter(Mandatory=$true)][int]$AppProcessId,
-  [Parameter(Mandatory=$true)][string]$ArchivePath,
-  [Parameter(Mandatory=$true)][string]$TargetPath,
+  [Parameter(Mandatory=$true)][string]$InstallerPath,
   [Parameter(Mandatory=$true)][string]$ExpectedVersion,
   [Parameter(Mandatory=$true)][string]$StatusPath,
   [Parameter(Mandatory=$true)][string]$ReadyPath
 )
 $ErrorActionPreference = 'Stop'
-$TargetPath = [System.IO.Path]::GetFullPath($TargetPath)
-$ParentPath = Split-Path -Parent $TargetPath
-$Token = [Guid]::NewGuid().ToString('N')
-$StagePath = Join-Path $ParentPath ".md3music-update-$Token"
-$BackupPath = Join-Path $ParentPath ".md3music-backup-$Token"
 $ScriptPath = $PSCommandPath
+$Token = [Guid]::NewGuid().ToString('N')
 $LogPath = Join-Path $env:TEMP "md3music-updater-$AppProcessId.log"
+$MsiLogPath = Join-Path $env:TEMP "md3music-msi-$AppProcessId.log"
+$InstallDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\MD3Music'
+$InstalledExe = Join-Path $InstallDir 'md3Music.exe'
 function Write-UpdateLog([string]$Message) {
   Add-Content -LiteralPath $LogPath -Value "$(Get-Date -Format o) $Message" -Encoding UTF8
 }
@@ -292,21 +275,9 @@ function Write-UpdateStatus([string]$State, [string]$Message) {
       return
     } catch { Start-Sleep -Milliseconds 100 }
   }
-  # 结果记录失败不得使已经安装成功的程序被误回滚，详细结果仍在独立日志中。
   Write-UpdateLog "结果文件暂不可写：$StatusPath；状态：$State；$Message"
 }
-function Move-UpdateDirectory([string]$Source, [string]$Destination) {
-  for ($Attempt = 0; ; $Attempt++) {
-    try { Move-Item -LiteralPath $Source -Destination $Destination; return } catch {
-      $Code = $_.Exception.HResult -band 0xFFFF
-      if ($Code -notin 5, 32, 33 -or $Attempt -ge 49) { throw }
-      if ($Attempt -eq 0) { Write-UpdateLog "应用目录暂被占用，等待句柄释放：$Source" }
-      Start-Sleep -Milliseconds 200
-    }
-  }
-}
 function Show-UpdateResult([string]$Message, [bool]$Failed) {
-  # 独立安装器没有 Flutter 引擎，使用 Windows 原生气泡通知，不弹阻塞式错误框。
   try {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -319,75 +290,53 @@ function Show-UpdateResult([string]$Message, [bool]$Failed) {
   } catch { Write-UpdateLog "系统通知不可用：$($_.Exception.Message)" }
 }
 try {
-  Write-UpdateLog "开始更新；目标目录：$TargetPath；压缩包：$ArchivePath"
-  if ($TargetPath -eq [System.IO.Path]::GetPathRoot($TargetPath) -or
-      -not (Test-Path -LiteralPath (Join-Path $TargetPath 'md3Music.exe'))) { throw '目标应用目录无效' }
-  Expand-Archive -LiteralPath $ArchivePath -DestinationPath $StagePath -Force
-  $PayloadPath = if (Test-Path (Join-Path $StagePath 'App\md3Music.exe')) {
-    Join-Path $StagePath 'App'
-  } elseif (Test-Path (Join-Path $StagePath 'md3Music.exe')) {
-    $StagePath
-  } else {
-    throw '更新包中找不到 md3Music.exe'
+  Write-UpdateLog "开始校验 MSI：$InstallerPath"
+  if (-not (Test-Path -LiteralPath $InstallerPath)) { throw 'MSI 更新包不存在' }
+  # OLE Compound Document（MSI）文件头：D0 CF 11 E0 A1 B1 1A E1
+  $Stream = [IO.File]::OpenRead($InstallerPath)
+  try {
+    $Header = New-Object byte[] 8
+    $Read = $Stream.Read($Header, 0, 8)
+  } finally { $Stream.Dispose() }
+  $Magic = [Convert]::FromBase64String('0M8R4KGxGuE=')
+  if ($Read -ne 8 -or [Convert]::ToBase64String($Header) -ne [Convert]::ToBase64String($Magic)) {
+    throw '下载文件不是有效的 MSI 安装包'
   }
-  $NewPath = "$TargetPath.new-$Token"
-  New-Item -ItemType Directory -Path $NewPath | Out-Null
-  Copy-Item -Path (Join-Path $PayloadPath '*') -Destination $NewPath -Recurse -Force
-  if (-not (Test-Path (Join-Path $NewPath 'md3Music.exe'))) { throw '更新文件复制不完整' }
-  $ActualVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $NewPath 'md3Music.exe')).ProductVersion.Split('+')[0]
-  if ($ActualVersion -ne $ExpectedVersion) { throw "更新包版本不匹配：预期 $ExpectedVersion，实际 $ActualVersion" }
-  Write-UpdateLog "更新文件已暂存并校验为 v$ActualVersion，等待旧进程退出"
   [System.IO.File]::WriteAllText($ReadyPath, '')
-  $ExitDeadline = (Get-Date).AddSeconds(45)
+  Write-UpdateLog 'MSI 校验通过并已通知应用退出，等待旧进程结束'
+  $ExitDeadline = (Get-Date).AddSeconds(60)
   while (Get-Process -Id $AppProcessId -ErrorAction SilentlyContinue) {
-    if ((Get-Date) -gt $ExitDeadline) { throw '当前程序未能退出，已取消覆盖安装' }
+    if ((Get-Date) -gt $ExitDeadline) { throw '当前程序未能退出，已取消 MSI 安装' }
     Start-Sleep -Milliseconds 200
   }
-  Write-UpdateLog '旧进程已退出，开始替换应用目录'
-  Move-UpdateDirectory $TargetPath $BackupPath
-  try {
-    Move-UpdateDirectory $NewPath $TargetPath
-  } catch {
-    Move-UpdateDirectory $BackupPath $TargetPath
-    throw
+  Write-UpdateLog '旧进程已退出，调用 msiexec 安装 per-user x64 MSI'
+  & msiexec.exe /i $InstallerPath /passive REBOOT=ReallySuppress /L*v $MsiLogPath | Out-Null
+  $MsiExitCode = $LASTEXITCODE
+  Write-UpdateLog "msiexec 退出码：$MsiExitCode"
+  if ($MsiExitCode -ne 0 -and $MsiExitCode -ne 3010) {
+    throw "MSI 安装失败（退出码 $MsiExitCode，安装事务已由 Windows Installer 回滚）。日志：$MsiLogPath"
   }
-  # 先落盘，重启后的应用可立即核对自身版本并提示结果；启动失败时覆盖为 failed。
-  Write-UpdateStatus 'completed' "已安装 v$ActualVersion，正在启动应用"
-  $UpdatedProcess = Start-Process -FilePath (Join-Path $TargetPath 'md3Music.exe') -WorkingDirectory $TargetPath -PassThru
+  if (-not (Test-Path -LiteralPath $InstalledExe)) {
+    throw "MSI 完成后未找到已安装程序：$InstalledExe"
+  }
+  $ActualVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($InstalledExe).ProductVersion.Split('+')[0]
+  if ($ActualVersion -ne $ExpectedVersion) { throw "已安装版本不匹配：预期 $ExpectedVersion，实际 $ActualVersion" }
+  $UpdatedProcess = Start-Process -FilePath $InstalledExe -WorkingDirectory $InstallDir -PassThru
   Start-Sleep -Seconds 2
-  if ($UpdatedProcess.HasExited) {
-    throw "更新后的程序启动失败（退出码 $($UpdatedProcess.ExitCode)）"
-  }
-  Write-UpdateLog "更新应用已启动；PID：$($UpdatedProcess.Id)"
-  Remove-Item -LiteralPath $BackupPath -Recurse -Force -ErrorAction SilentlyContinue
+  if ($UpdatedProcess.HasExited) { throw "更新后的程序启动失败（退出码 $($UpdatedProcess.ExitCode)）" }
+  Write-UpdateStatus 'completed' "已通过 MSI 安装 v$ActualVersion 并启动应用"
   Show-UpdateResult "已成功更新至 v$ActualVersion，并重新打开应用。" $false
+  exit 0
 } catch {
   $FailureMessage = $_.Exception.Message
   Write-UpdateLog "更新失败：$($_ | Out-String)"
-  if (Test-Path $BackupPath) {
-    if (Test-Path $TargetPath) {
-      Remove-Item -LiteralPath $TargetPath -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    Move-UpdateDirectory $BackupPath $TargetPath
-    Write-UpdateLog '已回滚到更新前版本'
-  }
-  $RollbackExe = Join-Path $TargetPath 'md3Music.exe'
-  if ((Test-Path $RollbackExe) -and -not (Get-Process -Id $AppProcessId -ErrorAction SilentlyContinue)) {
-    try {
-      Start-Process -FilePath $RollbackExe -WorkingDirectory $TargetPath | Out-Null
-      Write-UpdateLog '已重新启动当前版本，避免更新失败后应用关闭'
-    } catch {
-      Write-UpdateLog "重新启动当前版本失败：$($_.Exception.Message)"
-    }
-  }
   Write-UpdateStatus 'failed' $FailureMessage
-  [System.IO.File]::WriteAllText(($ScriptPath + '.failed'), '')
-  Show-UpdateResult "更新失败：$FailureMessage。原版本已保留。日志：$LogPath" $true
+  if (-not (Test-Path -LiteralPath $ReadyPath)) {
+    [System.IO.File]::WriteAllText(($ScriptPath + '.failed'), '')
+  }
+  Show-UpdateResult "更新失败：$FailureMessage" $true
   exit 1
 } finally {
-  Remove-Item -LiteralPath $StagePath -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath "$TargetPath.new-$Token" -Recurse -Force -ErrorAction SilentlyContinue
-  if (Test-Path -LiteralPath $BackupPath) { Write-UpdateLog "原版本备份保留于：$BackupPath" }
   Remove-Item -LiteralPath $ScriptPath -Force -ErrorAction SilentlyContinue
 }
 ''';

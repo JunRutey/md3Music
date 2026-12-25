@@ -1,11 +1,10 @@
 name: Android Release
 
-# 唯一的正式发布工作流（合并了原 main.yml 的 v* tag 发布与 build-windows 附加能力）：
-# - 手动触发：可选只打标准 arm64 包（lite）或全套 4 个包（standard / apple-music / tv64 / tv32），
-#   可选同时构建并追加 Windows 便携版 zip。
-# - 推送 v* 标签：自动按全套 4 个 APK + Windows 便携版构建并发布 GitHub Release。
-# - Rust 内核不在此工作流编译：直接下载上游 kugou-api-core 最新（或指定）Release 的预编译库。
-# - 正式签名使用 Secrets 注入的持久 MD3Music 证书并强校验证书指纹。
+# 唯一的正式发布工作流：
+# - 只产出标准 Android arm64-v8a APK（lite flavor，Impeller）和 Windows x64 MSI。
+# - 不再构建 armeabi-v7a、x86、x86_64、TV 包或 Windows 便携 zip。
+# - Android 与 Windows 两个 job 都成功后才发布 GitHub Release，避免半成品 Release。
+# - Rust 内核使用上游 kugou-api-core Release 预编译库；Android 用 Secrets 注入的持久证书签名并校验指纹。
 
 on:
   push:
@@ -23,27 +22,20 @@ on:
         required: false
         type: string
         default: ''
-      variants:
-        description: 'Android 包范围'
-        required: true
-        type: choice
-        options:
-          - lite
-          - all
-        default: 'lite'
-      include_windows:
-        description: '同时构建 Windows 便携版 zip 并追加到 Release'
-        required: false
-        type: boolean
-        default: false
       kernel_version:
         description: '上游 kugou-api-core Release tag（留空 = 最新发行版）'
         required: false
         type: string
         default: ''
+      publish_release:
+        description: '手动触发时是否发布 GitHub Release（推送 v* 标签始终发布）'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: android-release
@@ -51,13 +43,12 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build signed Android release
+    name: Build signed Android arm64-v8a release
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.build_name }}
       tag: ${{ steps.version.outputs.tag_name }}
-      tag_exists: ${{ steps.version.outputs.tag_exists }}
       kernel_tag: ${{ steps.kernel.outputs.kernel-tag }}
     env:
       EXPECTED_CERT_SHA256: 033c579f0922dcc9963f76df6f1bf186dbb733235ffad7b62b1a008eaff3dd99
@@ -68,21 +59,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve version and build scope
+      - name: Resolve version and build number
         id: version
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG_NAME="${GITHUB_REF#refs/tags/}"
             BUILD_NAME="${TAG_NAME#v}"
-            VARIANTS="all"
-            INCLUDE_WIN="true"
           else
             BUILD_NAME="${{ inputs.build_name }}"
             BUILD_NAME="${BUILD_NAME#v}"
             TAG_NAME="v${BUILD_NAME}"
-            VARIANTS="${{ inputs.variants }}"
-            if [ "${{ inputs.include_windows }}" = "true" ]; then INCLUDE_WIN="true"; else INCLUDE_WIN="false"; fi
           fi
           if [[ ! "$BUILD_NAME" =~ ^[0-9A-Za-z._-]+$ ]]; then
             echo "::error::Invalid build_name: $BUILD_NAME"; exit 1
@@ -104,21 +91,12 @@ jobs:
           else
             BUILD_NUMBER=$FLOOR
           fi
-
-          ABIS="arm64-v8a"
-          if [ "$VARIANTS" = "all" ]; then ABIS="arm64-v8a armeabi-v7a"; fi
           {
             echo "build_name=$BUILD_NAME"
             echo "tag_name=$TAG_NAME"
             echo "build_number=$BUILD_NUMBER"
-            echo "variants=$VARIANTS"
-            echo "include_windows=$INCLUDE_WIN"
-            echo "android_abis=$ABIS"
           } >> "$GITHUB_OUTPUT"
-          TAG_EXISTS="false"
-          if git rev-parse --verify "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then TAG_EXISTS="true"; fi
-          echo "tag_exists=$TAG_EXISTS" >> "$GITHUB_OUTPUT"
-          echo "Resolved: tag=$TAG_NAME version=$BUILD_NAME build_number=$BUILD_NUMBER variants=$VARIANTS windows=$INCLUDE_WIN abis=$ABIS"
+          echo "Resolved: tag=$TAG_NAME version=$BUILD_NAME build_number=$BUILD_NUMBER abi=arm64-v8a"
 
       - name: Set up Java 17
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -146,12 +124,12 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Fetch prebuilt Rust kernel (no cargo build)
+      - name: Fetch prebuilt Rust kernel (arm64-v8a only, no cargo build)
         id: kernel
         uses: ./.github/actions/prebuilt-kernel
         with:
           kernel-version: ${{ inputs.kernel_version }}
-          android-abis: ${{ steps.version.outputs.android_abis }}
+          android-abis: arm64-v8a
 
       - name: Cache Gradle
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -201,184 +179,52 @@ jobs:
           } > android/keystore.properties
           chmod 600 android/md3music-release.p12 android/keystore.properties
 
-      - name: Build Android release APKs
+      - name: Build Android arm64-v8a release APK
         env:
           BUILD_NAME: ${{ steps.version.outputs.build_name }}
           BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
-          VARIANTS: ${{ steps.version.outputs.variants }}
         run: |
           set -euo pipefail
-          common=(
-            --release --split-per-abi
-            --android-project-arg=md3EnableImpeller=true
-            --dart-define=APP_VERSION="$BUILD_NAME"
-            --build-name="$BUILD_NAME"
-            --build-number="$BUILD_NUMBER"
-          )
-          apk_dir="build/app/outputs/flutter-apk"
           mkdir -p build/release/files
-
-          flutter build apk --flavor lite --target-platform android-arm64 "${common[@]}"
-          cp "$apk_dir/app-arm64-v8a-lite-release.apk" \
+          flutter build apk --flavor lite --release --split-per-abi \
+            --target-platform android-arm64 \
+            --dart-define=APP_VERSION="$BUILD_NAME" \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" \
+            --obfuscate --split-debug-info=build/symbols/standard
+          cp "build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk" \
              "build/release/files/MD3Music-${BUILD_NAME}-arm64-v8a-release.apk"
-          cp "$apk_dir/app-arm64-v8a-lite-release.apk" \
-             "build/release/files/MD3Music-${BUILD_NAME}-standard-arm64-v8a.apk"
 
-          if [ "$VARIANTS" = "all" ]; then
-            # 随身听兼容包（同 lite flavor，仅改 applicationId）
-            flutter build apk --flavor lite --target-platform android-arm64 "${common[@]}" \
-              --obfuscate --split-debug-info=build/symbols/am-arm64 \
-              --android-project-arg=md3ApplicationId=com.apple.android.music
-            mv "$apk_dir/app-arm64-v8a-lite-release.apk" \
-               "build/release/files/MD3Music-${BUILD_NAME}-apple-music-arm64-v8a.apk"
-
-            # TV 版使用 Skia
-            for pair in "android-arm64:tv-arm64:app-arm64-v8a-tv-release.apk:tv-arm64-v8a" \
-                        "android-arm:tv-arm32:app-armeabi-v7a-tv-release.apk:tv-armeabi-v7a"; do
-              IFS=: read -r plat_target abi_sym out_src out_suffix <<< "$pair"
-              flutter build apk --flavor tv --target-platform "$plat_target" \
-                --split-per-abi --release \
-                --android-project-arg=md3EnableImpeller=false \
-                --dart-define=MD3_TV=true \
-                --dart-define="APP_VERSION=$BUILD_NAME" \
-                --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" \
-                --obfuscate --split-debug-info="build/symbols/$abi_sym"
-              mv "$apk_dir/$out_src" "build/release/files/MD3Music-${BUILD_NAME}-${out_suffix}.apk"
-            done
-
-            # 标准包混淆符号（lite 首次未开混淆，这里补一份供归档）
-            mkdir -p build/release/symbols-pack
-            cp -r build/symbols/. build/release/symbols-pack/ 2>/dev/null || true
-            if [ -d build/app/outputs/mapping ]; then
-              mkdir -p build/release/symbols-pack/mapping
-              find build/app/outputs/mapping -name mapping.txt | while read -r m; do
-                flavor="$(basename "$(dirname "$m")")"
-                cp "$m" "build/release/symbols-pack/mapping/${flavor}-mapping.txt"
-              done
-            fi
-            (cd build/release && zip -qr "files/MD3Music-${BUILD_NAME}-symbols.zip" symbols-pack)
-          fi
-
-          # 只保留最终需要发布的文件名：lite-only 用 -arm64-v8a-release，全套用 -standard-*
-          if [ "$VARIANTS" = "lite" ]; then
-            rm -f "build/release/files/MD3Music-${BUILD_NAME}-standard-arm64-v8a.apk"
-          else
-            rm -f "build/release/files/MD3Music-${BUILD_NAME}-arm64-v8a-release.apk"
-          fi
-          ls -lh build/release/files/
-
-      - name: Verify signed APKs
+      - name: Verify signed APK
         env:
           BUILD_NAME: ${{ steps.version.outputs.build_name }}
-          VARIANTS: ${{ steps.version.outputs.variants }}
         run: |
           set -euo pipefail
-          dir="build/release/files"
+          apk="build/release/files/MD3Music-${BUILD_NAME}-arm64-v8a-release.apk"
           aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-
-          for apk in "$dir"/*.apk; do
-            echo "=== $(basename "$apk") ==="
-            unzip -l "$apk" > /dev/null
-            badging="$("$aapt2" dump badging "$apk")"
-            pkg="$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
-            native="$(printf '%s\n' "$badging" | sed -n "s/^native-code: //p")"
-            echo "package=$pkg native=$native"
-            case "$(basename "$apk")" in
-              *-standard-*|*-arm64-v8a-release.apk)
-                test "$pkg" = "com.md3music.md3music"
-                test "$native" = "'arm64-v8a'"
-                expected_engine="true"
-                ;;
-              *-apple-music-*)
-                test "$pkg" = "com.apple.android.music"
-                test "$native" = "'arm64-v8a'"
-                expected_engine="true"
-                ;;
-              *-tv-arm64-v8a.apk)
-                test "$pkg" = "com.md3music.md3music.tv"
-                test "$native" = "'arm64-v8a'"
-                expected_engine="false"
-                ;;
-              *-tv-armeabi-v7a.apk)
-                test "$pkg" = "com.md3music.md3music.tv"
-                test "$native" = "'armeabi-v7a'"
-                expected_engine="false"
-                ;;
-            esac
-            unzip -l "$apk" | grep -q 'lib/.*libkugou_server\.so'
-            if unzip -l "$apk" | grep -Eq 'libonnxruntime|libtensorflowlite|assets/models/|assets/stem/'; then
-              echo "::error::包内混入推理资产: $apk"; exit 1
-            fi
-            "$aapt2" dump xmltree "$apk" --file AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
-            raw=$(sed -n '/io\.flutter\.embedding\.android\.EnableImpeller/,/^ *E: /p' "$RUNNER_TEMP/manifest.txt" | grep -m1 'android:value' || true)
-            case "$raw" in
-              *0xffffffff*|*=*true*) actual_engine="true" ;;
-              *0x12\)0x0*|*=*false*) actual_engine="false" ;;
-              *) echo "::error::无法识别 EnableImpeller：$raw"; exit 1 ;;
-            esac
-            test "$actual_engine" = "$expected_engine" || { echo "::error::引擎不符：期望 $expected_engine，实际 $actual_engine"; exit 1; }
-
-            signer="$("$apksigner" verify --verbose --print-certs "$apk")"
-            if echo "$signer" | grep -q "CN=Android Debug"; then
-              echo "::error::使用了 Debug 证书签名：$apk"; exit 1
-            fi
-            echo "$signer" | grep -qi "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT_SHA256"
-          done
-
-      - name: Prepare SHA256SUMS and release notes
-        env:
-          BUILD_NAME: ${{ steps.version.outputs.build_name }}
-          VARIANTS: ${{ steps.version.outputs.variants }}
-          KERNEL_TAG: ${{ steps.kernel.outputs.kernel-tag }}
-        run: |
-          set -euo pipefail
-          (cd build/release/files && find . -maxdepth 1 -type f \( -name '*.apk' -o -name '*.zip' \) -printf '%P\n' | sort | xargs sha256sum) > build/release/files/SHA256SUMS.txt
-          cat build/release/files/SHA256SUMS.txt
-
-          notes="docs/release-notes-v${BUILD_NAME}.md"
-          body_tmp=build/release/body.tmp
-          : > "$body_tmp"
-          if [ -s "$notes" ]; then
-            cat "$notes" > "$body_tmp"
-          elif [ -f CHANGELOG.md ]; then
-            awk -v want="v${BUILD_NAME}" -v want2="${BUILD_NAME}" '
-              /^##[[:space:]]+/ {
-                if (found) exit
-                h=$0; sub(/^##[[:space:]]+/,"",h); sub(/[[:space:]]*\(.*$/,"",h); sub(/[[:space:]]+$/,"",h)
-                if (h==want || h==want2) { found=1; next }
-              }
-              found { print }
-            ' CHANGELOG.md > "$body_tmp"
+          unzip -l "$apk" > /dev/null
+          badging="$("$aapt2" dump badging "$apk")"
+          pkg="$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          native="$(printf '%s\n' "$badging" | sed -n "s/^native-code: //p")"
+          test "$pkg" = "com.md3music.md3music"
+          test "$native" = "'arm64-v8a'"
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/.*libkugou_server\.so'
+          if unzip -l "$apk" | grep -E 'lib/(armeabi|x86)|libonnxruntime|libtensorflowlite|assets/models/|assets/stem/'; then
+            echo "::error::APK 混入非 arm64-v8a 原生库或推理资产"; exit 1
           fi
-          {
-            if [ -s "$body_tmp" ]; then
-              cat "$body_tmp"
-            else
-              echo "## MD3Music v${BUILD_NAME}"
-              echo ""
-              git log -20 --pretty=format:"- %s (%h)" --no-merges
-            fi
-            echo ""
-            echo "### Downloads"
-            echo "- **MD3Music-${BUILD_NAME}-arm64-v8a-release.apk / -standard-arm64-v8a.apk** — 标准版 64 位（Impeller）"
-            if [ "$VARIANTS" = "all" ]; then
-              echo "- **MD3Music-${BUILD_NAME}-apple-music-arm64-v8a.apk** — 随身听兼容版（包名 com.apple.android.music）"
-              echo "- **MD3Music-${BUILD_NAME}-tv-arm64-v8a.apk / -tv-armeabi-v7a.apk** — TV 版（D-pad 遥控，Skia）"
-              echo "- **md3music-windows-*.zip** — Windows 便携版（由 Windows job 追加）"
-            fi
-            echo ""
-            echo "---"
-            echo ""
-            echo "## 🧾 本次构建校验（自动生成）"
-            echo ""
-            echo "- 版本：\`${BUILD_NAME}\`"
-            echo "- Rust 内核：上游预编译 Release \`${KERNEL_TAG}\`（未在本地编译）"
-            echo "- 构建提交：\`${GITHUB_SHA}\`"
-            echo "- 构建运行：[\`${GITHUB_RUN_ID}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
-          } > build/release/release-body.md
+          "$aapt2" dump xmltree "$apk" --file AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
+          raw=$(sed -n '/io\.flutter\.embedding\.android\.EnableImpeller/,/^ *E: /p' "$RUNNER_TEMP/manifest.txt" | grep -m1 'android:value' || true)
+          case "$raw" in
+            *0xffffffff*|*=*true*) ;;
+            *) echo "::error::EnableImpeller 未启用：$raw"; exit 1 ;;
+          esac
+          signer="$("$apksigner" verify --verbose --print-certs "$apk")"
+          if echo "$signer" | grep -q "CN=Android Debug"; then
+            echo "::error::使用了 Debug 证书签名"; exit 1
+          fi
+          echo "$signer" | grep -qi "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT_SHA256"
 
-      - name: Upload build artifacts
+      - name: Upload Android APK and obfuscation symbols
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MD3Music-Android-${{ steps.version.outputs.build_name }}
@@ -386,20 +232,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - name: Upload obfuscation symbols artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          tag_name: ${{ steps.version.outputs.tag_name }}
-          target_commitish: ${{ github.sha }}
-          name: MD3 音频保存器 v${{ steps.version.outputs.build_name }}
-          body_path: build/release/release-body.md
-          draft: false
-          prerelease: false
-          make_latest: true
-          fail_on_unmatched_files: true
-          files: build/release/files/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: obfuscation-symbols-${{ steps.version.outputs.build_name }}
+          path: |
+            build/symbols/
+            build/app/outputs/mapping/**/mapping.txt
+            android/app/build/outputs/mapping/**/mapping.txt
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Clean runner workspace and free disk space
         if: always()
@@ -415,10 +257,9 @@ jobs:
           df -h /
 
   build-windows:
-    name: Build Windows portable for Release
+    name: Build Windows x64 MSI for Release
     runs-on: windows-2022
     needs: build-android
-    if: github.event_name == 'push' || inputs.include_windows
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -428,7 +269,6 @@ jobs:
         uses: ./.github/actions/prebuilt-kernel
         with:
           kernel-version: ${{ inputs.kernel_version }}
-          android-abis: ''
           windows: 'true'
 
       - name: Install unzip for flutter-action
@@ -463,24 +303,116 @@ jobs:
           if (-not $crtDir) { throw "未找到 Microsoft.VC*.CRT" }
           Copy-Item (Get-ChildItem (Join-Path $crtDir.FullName '*.dll')).FullName $rel -Force
 
-      - name: Package portable zip
+      - name: Package x64 MSI
         shell: pwsh
         run: |
-          ./scripts/tasks/windows.ps1 -PackageOnly -NoPause -OutDir . -PackageVersion '${{ needs.build-android.outputs.version }}'
+          ./scripts/tasks/windows.ps1 -PackageOnly -NoPause -OutDir build/msi -PackageVersion '${{ needs.build-android.outputs.version }}'
 
-      - name: Upload artifact and append to Release
+      - name: Verify MSI payload via administrative install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = "build/msi/md3music-windows-${{ needs.build-android.outputs.version }}.msi"
+          if (-not (Test-Path -LiteralPath $expected)) { throw "未找到预期 MSI：$expected" }
+          $verifyDir = Join-Path $PWD 'build/msi-verify'
+          & msiexec.exe /a (Resolve-Path $expected).Path /qn "TARGETDIR=$verifyDir"
+          if ($LASTEXITCODE -ne 0) { throw "MSI 管理安装校验失败，退出码 $LASTEXITCODE" }
+          foreach ($name in @('md3Music.exe', 'flutter_windows.dll', 'kugou_server.dll', 'vcruntime140.dll')) {
+            if (-not (Get-ChildItem -LiteralPath $verifyDir -Recurse -Filter $name -File)) {
+              throw "MSI 解包后缺少 $name"
+            }
+          }
+          Remove-Item -LiteralPath $verifyDir -Recurse -Force
+
+      - name: Upload Windows MSI artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: md3music-windows-${{ needs.build-android.outputs.version }}
-          path: md3music-windows-*.zip
+          name: md3music-windows-msi-${{ needs.build-android.outputs.version }}
+          path: build/msi/*.msi
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Windows zip to GitHub Release
-        shell: pwsh
+  publish-release:
+    name: Publish GitHub Release (APK + MSI)
+    runs-on: ubuntu-latest
+    needs: [build-android, build-windows]
+    if: github.event_name == 'push' || inputs.publish_release
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Android APK and Windows MSI artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_VERSION: ${{ needs.build-android.outputs.version }}
         run: |
-          gh release upload "${{ needs.build-android.outputs.tag }}" md3music-windows-*.zip --repo "$env:GITHUB_REPOSITORY" --clobber
+          set -euo pipefail
+          mkdir -p release-files
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "MD3Music-Android-${BUILD_VERSION}" --dir release-files
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "md3music-windows-msi-${BUILD_VERSION}" --dir release-files
+          ls -lh release-files/
+          test "$(find release-files -maxdepth 1 -name '*.apk' | wc -l)" -eq 1
+          test "$(find release-files -maxdepth 1 -name '*.msi' | wc -l)" -eq 1
+          find release-files -maxdepth 1 -type f -printf '%P\n' | sort | xargs -I{} sha256sum "release-files/{}" > checksums.txt
+          cat checksums.txt
 
+      - name: Prepare release notes
+        env:
+          BUILD_NAME: ${{ needs.build-android.outputs.version }}
+          KERNEL_TAG: ${{ needs.build-android.outputs.kernel_tag }}
+        run: |
+          set -euo pipefail
+          notes="docs/release-notes-v${BUILD_NAME}.md"
+          body_tmp=body.tmp
+          : > "$body_tmp"
+          if [ -s "$notes" ]; then
+            cat "$notes" > "$body_tmp"
+          elif [ -f CHANGELOG.md ]; then
+            awk -v want="v${BUILD_NAME}" -v want2="${BUILD_NAME}" '
+              /^##[[:space:]]+/ {
+                if (found) exit
+                h=$0; sub(/^##[[:space:]]+/,"",h); sub(/[[:space:]]*\(.*$/,"",h); sub(/[[:space:]]+$/,"",h)
+                if (h==want || h==want2) { found=1; next }
+              }
+              found { print }
+            ' CHANGELOG.md > "$body_tmp"
+          fi
+          {
+            if [ -s "$body_tmp" ]; then
+              cat "$body_tmp"
+            else
+              echo "## MD3Music v${BUILD_NAME}"
+              echo ""
+              git log -20 --pretty=format:"- %s (%h)" --no-merges
+            fi
+            echo ""
+            echo "### Downloads"
+            echo "- **MD3Music-${BUILD_NAME}-arm64-v8a-release.apk** — Android 标准版（仅 arm64-v8a，Impeller）"
+            echo "- **md3music-windows-${BUILD_NAME}.msi** — Windows 10/11 x64 安装包（当前用户安装至 %LOCALAPPDATA%\\Programs\\MD3Music）"
+            echo ""
+            echo "### SHA-256"
+            echo '```text'
+            cat checksums.txt
+            echo '```'
+            echo ""
+            echo "- 构建提交：\`${GITHUB_SHA}\`"
+            echo "- 构建运行：[\`${GITHUB_RUN_ID}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+          } > release-body.md
 
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.build-android.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: MD3 音频保存器 v${{ needs.build-android.outputs.version }}
+          body_path: release-body.md
+          draft: false
+          prerelease: false
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: release-files/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -5,13 +5,13 @@
 
 .DESCRIPTION
   智能检测 Rust 代码是否有改动：
-    - 有改动  -> 交叉编译 3 个 ABI 的 libkugou_server.so（arm64-v8a / armeabi-v7a / x86_64，不含 x86）
+    - 有改动  -> 只交叉编译 arm64-v8a 的 libkugou_server.so
                 并覆盖 android/app/src/main/jniLibs/
     - 无改动  -> 跳过 Rust 编译（避免无意义的全量重编），直接打包
 
-  随后按 -BuildType / -Flavor / -Abi 组合调用 flutter 打包（默认 release + lite 标准版 + 全部 ABI）：
+  随后按 -BuildType / -Flavor 组合调用 flutter 打包（默认 release + lite 标准版，仅 arm64-v8a）：
     - flavor lite：精简包（默认/对外公开口径）—— 无 3D 封面、无端侧分离，
-                   不含 onnxruntime so / tflite 运行时 / 深度模型 / 分离模型，v8a / v7a / x64
+                   不含 onnxruntime so / tflite 运行时 / 深度模型 / 分离模型，仅 arm64-v8a
     - flavor full：全功能包 —— 3D 深度封面（onnxruntime so + Depth Anything V2 模型）
                    + 端侧分离（tensorflow-lite 运行时 + MSS 模型），需 --dart-define=MD3_FULL=true，
                    仅 arm64-v8a（ORT AAR 只含该 ABI）
@@ -41,8 +41,7 @@
   tv（TV 版独立包体：遥控导航 + 排除 3D/USB/歌词推送，仅 arm64-v8a）
 
 .PARAMETER Abi
-  all（默认：arm64-v8a + armeabi-v7a + x86_64）/ 单个 ABI。
-  full flavor 只有 arm64-v8a，不随本参数缩小（传非 arm64 时会提示）。
+  仅支持 arm64-v8a（参数保留用于兼容显式传参，其他取值会在参数校验阶段拒绝）。
 
 .PARAMETER NoAppleMusic
   跳过 Apple Music（Vivo 原子随身听）兼容包。默认在 lite flavor 且 ABI 含 arm64-v8a 时自动产出，
@@ -70,7 +69,7 @@
   结束时不等待按键（CI/被其他脚本调用时使用）。
 
 .EXAMPLE
-  .\scripts\md3.ps1 android                                   # release：标准版 3 ABI + AM 兼容包（共 4 包）
+  .\scripts\md3.ps1 android                                   # release：标准版 arm64-v8a + AM 兼容包
   .\scripts\md3.ps1 android -BuildType debug -Flavor full      # 全功能调试快路径（单包）
   .\scripts\md3.ps1 android -Flavor lite -Abi arm64-v8a        # 只出 lite arm64 + AM 兼容包
   .\scripts\md3.ps1 android -Flavor full -RequireStemModel     # 全功能包，缺模型直接失败（发版口径）
@@ -83,7 +82,7 @@ param(
     [string]$NdkPath,
     [ValidateSet('release', 'debug')][string]$BuildType = 'release',
     [ValidateSet('both', 'lite', 'full', 'tv')][string]$Flavor = 'lite',
-    [ValidateSet('all', 'arm64-v8a', 'armeabi-v7a', 'x86_64')][string]$Abi = 'all',
+    [ValidateSet('arm64-v8a')][string]$Abi = 'arm64-v8a',
     [switch]$NoAppleMusic,
     [string]$StemModelDir,
     [string]$StemModelUrl,
@@ -113,11 +112,11 @@ if (Test-Path $script:Md3CommonPath) {
     function Add-CargoToPath { $b = Join-Path $env:USERPROFILE '.cargo\bin'; if ((Test-Path $b) -and ($env:Path -notlike "*$b*")) { $env:Path = "$b;$env:Path" } }
     function Get-KernelDir { $root = Get-RepoRoot; return (Join-Path (Split-Path -Parent $root) 'kugou-api-core') }
     function Test-RustDirty { $root = Get-RepoRoot; if (-not (Test-HasCommand git)) { return $false }; $st = & git -C $root status --porcelain -- kugou_api_server/host/ 2>$null; if (($LASTEXITCODE -eq 0) -and [bool]$st) { return $true }; $kernel = Get-KernelDir; if (Test-Path (Join-Path $kernel '.git')) { $st2 = & git -C $kernel status --porcelain 2>$null; return ($LASTEXITCODE -eq 0) -and [bool]$st2 }; return $false }
-    function Test-RustStaleLibrary { param([string]$JniDir, [string[]]$Abis = @('arm64-v8a','armeabi-v7a','x86_64')) $root = Get-RepoRoot; $rustDir = Join-Path $root 'kugou_api_server\host'; $coreDir = Join-Path (Split-Path -Parent $root) 'kugou-api-core'; if (-not $JniDir) { $JniDir = Join-Path $root 'android\app\src\main\jniLibs' }; $inputs = @(Get-ChildItem (Join-Path $rustDir 'src') -File -Recurse -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $rustDir 'Cargo.*') -File -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $coreDir 'src') -File -Recurse -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $coreDir 'Cargo.*') -File -ErrorAction SilentlyContinue); if (-not $inputs.Count) { return $false }; $newest = ($inputs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc; foreach ($abi in $Abis) { $dst = Join-Path $JniDir "$abi\libkugou_server.so"; if (-not (Test-Path $dst)) { return $true }; if ($newest -gt (Get-Item $dst).LastWriteTimeUtc) { return $true } }; return $false }
+    function Test-RustStaleLibrary { param([string]$JniDir, [string[]]$Abis = @('arm64-v8a')) $root = Get-RepoRoot; $rustDir = Join-Path $root 'kugou_api_server\host'; $coreDir = Join-Path (Split-Path -Parent $root) 'kugou-api-core'; if (-not $JniDir) { $JniDir = Join-Path $root 'android\app\src\main\jniLibs' }; $inputs = @(Get-ChildItem (Join-Path $rustDir 'src') -File -Recurse -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $rustDir 'Cargo.*') -File -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $coreDir 'src') -File -Recurse -ErrorAction SilentlyContinue); $inputs += @(Get-ChildItem (Join-Path $coreDir 'Cargo.*') -File -ErrorAction SilentlyContinue); if (-not $inputs.Count) { return $false }; $newest = ($inputs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc; foreach ($abi in $Abis) { $dst = Join-Path $JniDir "$abi\libkugou_server.so"; if (-not (Test-Path $dst)) { return $true }; if ($newest -gt (Get-Item $dst).LastWriteTimeUtc) { return $true } }; return $false }
     function Remove-ItemBypass([string]$Path) { if (Test-Path -LiteralPath $Path) { $item = Get-Item -LiteralPath $Path -Force; if ($item -is [System.IO.DirectoryInfo]) { [System.IO.Directory]::Delete($item.FullName, $true) } else { [System.IO.File]::Delete($item.FullName) } } }
     function Get-PubspecVersion { $pub = Get-Content (Join-Path (Get-RepoRoot) 'pubspec.yaml') | Select-String '^version:'; if ($pub) { ($pub.ToString() -replace '^version:\s*', '' -split '\+')[0] } else { '0.0.0' } }
     function Get-ApkDisplayName { param([Parameter(Mandatory)][string]$Abi, [Parameter(Mandatory)][string]$Flavor, [Parameter(Mandatory)][ValidateSet('release','debug')][string]$BuildType, [string]$Version) if (-not $Version) { $Version = Get-PubspecVersion }; $s = if ($BuildType -eq 'debug') { '-debug' } else { '' }; "MD3Music-$Version-$(if ($Flavor -eq 'lite') { 'standard' } else { $Flavor })-$Abi$s.apk" }
-    function Get-ApkDisplayPattern { '^MD3Music-[0-9A-Za-z.+-]+-(standard|lite|full|apple-music|tv)-(arm64-v8a|armeabi-v7a|x86_64|universal)(-debug)?\.apk$' }
+    function Get-ApkDisplayPattern { '^MD3Music-[0-9A-Za-z.+-]+-(standard|lite|full|apple-music|tv)-arm64-v8a(-debug)?\.apk$' }
     function Sync-SettingsSearchIndex { }   # 公开树无 scripts/tools，设置为搜索索引同步为空操作
 }
 
@@ -156,8 +155,6 @@ $HostAr  = Join-Path $HostDir 'ar.exe'
 # target -> @{abi; clang 前缀; 链接时 --target（带 API 级别，否则 clang 找不到 crt 文件）}
 $ABIs = @(
     @{ target='aarch64-linux-android';   abi='arm64-v8a';   clang='aarch64-linux-android21-clang';   triple='aarch64-linux-android21' }
-    @{ target='armv7-linux-androideabi'; abi='armeabi-v7a'; clang='armv7a-linux-androideabi21-clang'; triple='armv7a-linux-androideabi21' }
-    @{ target='x86_64-linux-android';    abi='x86_64';      clang='x86_64-linux-android21-clang';    triple='x86_64-linux-android21' }
 )
 
 # ---------- 1. 工具检测 ----------
@@ -231,7 +228,7 @@ if ($needRust) {
             }
         }
     } else {
-        Write-Warn "未检测到 rustup：跳过 android target 检查（请确认 $Toolchain 已装 3 个 android target）"
+        Write-Warn "未检测到 rustup：跳过 android target 检查（请确认 $Toolchain 已装 aarch64-linux-android target）"
     }
     if (-not (Test-Path $HostGcc)) { throw "host gcc 缺失（build-script 需要）：$HostGcc" }
     $env:CC_x86_64_pc_windows_gnu = $HostGcc
@@ -254,7 +251,7 @@ if ($needRust) {
     }
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 
-    # 复制 .so 到 jniLibs（x86 按需求跳过）
+    # 复制 arm64-v8a .so 到 jniLibs
     Write-Step '更新 jniLibs'
     foreach ($a in $ABIs) {
         $src = Join-Path $RustDir "target\$($a.target)\release\libkugou_server.so"
@@ -284,30 +281,21 @@ $typeFlag = if ($BuildType -eq 'debug') { '--debug' } else { '--release' }
 $suffix   = $BuildType   # flutter 产物名里的构建类型段：debug / release
 
 if ($SkipFlutter) {
-    Write-Host "`n完成（-SkipFlutter）。jniLibs 已就绪，可用 flutter build apk $typeFlag --flavor lite|full --split-per-abi --target-platform android-arm64,android-arm,android-x64 手动打包" -ForegroundColor Green
+    Write-Host "`n完成（-SkipFlutter）。jniLibs 已就绪，可用 flutter build apk $typeFlag --flavor lite|full --split-per-abi --target-platform android-arm64 手动打包" -ForegroundColor Green
     if (-not $NoPause) { Wait-Exit }
     exit 0
 }
 
-# ABI -> flutter --target-platform 目标（full 恒为 arm64：ORT AAR 只含该 ABI）
-$abiTargets = switch ($Abi) {
-    'arm64-v8a'   { @('android-arm64') }
-    'armeabi-v7a' { @('android-arm') }
-    'x86_64'      { @('android-x64') }
-    default       { @('android-arm64', 'android-arm', 'android-x64') }
-}
+# 所有 flavor 固定只打 arm64-v8a。
+$abiTargets = @('android-arm64')
 $wantLite = $Flavor -in @('both', 'lite')
 $wantFull = $Flavor -in @('both', 'full')
 $wantTv       = $Flavor -eq 'tv'
-# flutter --target-platform 目标名 -> APK 产物里的 ABI 段
-$abiOf = @{ 'android-arm64' = 'arm64-v8a'; 'android-arm' = 'armeabi-v7a'; 'android-x64' = 'x86_64' }
+$abiOf = @{ 'android-arm64' = 'arm64-v8a' }
 # Apple Music 兼容包固定 lite flavor + arm64-v8a（与 CI 发布口径一致）
 $wantAppleMusic = (-not $NoAppleMusic) -and $wantLite -and ($abiTargets -contains 'android-arm64')
-if ($wantFull -and $Abi -notin @('all', 'arm64-v8a')) {
-    Write-Warn "full flavor 只有 arm64-v8a（ORT AAR 仅含该 ABI）：-Abi $Abi 只影响 lite 包"
-}
 if ($wantTv) {
-    Write-Note 'tv 包恒为 arm64-v8a，与 -Abi 无关（TV 版仅此 ABI）'
+    Write-Note 'tv 包同为 arm64-v8a'
 }
 if ($NoAppleMusic -and $wantLite -and ($abiTargets -contains 'android-arm64')) {
     Write-Note '已按要求跳过 Apple Music 兼容包（-NoAppleMusic）'
@@ -524,7 +512,7 @@ if (-not $produced.Count) { throw "未找到本次打包产物（$outDir\app-*-$
 $checkFailed = $false
 foreach ($apk in $produced) {
     $names = Get-ApkEntries $apk.FullName
-    $abi = if ($apk.Name -match '-(arm64-v8a|armeabi-v7a|x86_64)-') { $Matches[1] } else { '' }
+    $abi = if ($apk.Name -match '-(arm64-v8a)-') { $Matches[1] } else { '' }
     $isFull = $apk.Name -like '*-full-*'
     $isAm = $apk.Name -like 'app-apple-music-*'
     $isTv = $apk.Name -like 'app-*-tv-*'
@@ -611,7 +599,7 @@ foreach ($apk in $produced) {
                  elseif ($apk.Name -like '*-full-*') { 'full' }
                  elseif ($apk.Name -like 'app-*-tv-*') { 'tv' }
                  else { 'lite' }
-    $abiKey = if ($apk.Name -match '-(arm64-v8a|armeabi-v7a|x86_64)-') { $Matches[1] } else { '' }
+    $abiKey = if ($apk.Name -match '-(arm64-v8a)-') { $Matches[1] } else { '' }
     $newName = Get-ApkDisplayName -Abi $abiKey -Flavor $flavorKey -BuildType $BuildType
     $dest = Join-Path $outDir $newName
     if (Test-Path -LiteralPath $dest) { Remove-ItemBypass $dest }

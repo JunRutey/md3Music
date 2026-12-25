@@ -68,7 +68,7 @@ class GithubReleaseClient implements ReleaseSource {
     return _fetchViaRedirect();
   }
 
-  /// 读取完整 Release 元数据。Windows 自动更新需要更新日志与 ZIP 资产，
+  /// 读取完整 Release 元数据。Windows 自动更新需要更新日志与 MSI 资产，
   /// 因此不使用只有 tag 的 302 回退结果。
   Future<ReleaseInfo?> fetchLatestDetails() => _fetchViaApi();
 
@@ -97,7 +97,7 @@ class GithubReleaseClient implements ReleaseSource {
       final htmlUrl = (response.data!['html_url'] as String?)?.trim();
       final body = (response.data!['body'] as String?) ?? '';
       final bareVersion = tagName.replaceFirst(RegExp(r'^[vV]'), '');
-      final assetName = 'md3music-windows-$bareVersion.zip';
+      final assetName = 'md3music-windows-$bareVersion.msi';
       final assets = response.data!['assets'];
       Map<String, dynamic>? windowsAsset;
       if (assets is List) {
@@ -116,9 +116,9 @@ class GithubReleaseClient implements ReleaseSource {
             ? _fallbackHtmlUri.toString()
             : htmlUrl,
         body: body,
-        windowsZipUrl: windowsAsset?['browser_download_url'] as String?,
-        windowsZipSize: windowsAsset?['size'] as int?,
-        windowsZipDigest: digest,
+        windowsMsiUrl: windowsAsset?['browser_download_url'] as String?,
+        windowsMsiSize: windowsAsset?['size'] as int?,
+        windowsMsiDigest: digest,
       );
     } catch (error) {
       debugPrint('[UpdateCheck] API 查询失败：$error');

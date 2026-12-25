@@ -34,20 +34,8 @@
                     (((int64_t)x >> 8) & 0x00000000ff000000LL) | (((int64_t)x >> 24) & 0x0000000000ff0000LL) | \
                     (((int64_t)x >> 40) & 0x000000000000ff00LL) | (((int64_t)x >> 56) & 0x00000000000000ffLL)))
 
-// [MD3Music] 补全平台判定：原版只认 __i386__ / __x86_64__ / TARGET_OS_WIN32，
-// 在 Android 的 arm64-v8a / armeabi-v7a 上 TARGET_RT_LITTLE_ENDIAN 未定义，
-// Swap32BtoN/Swap16BtoN 会走 #else 原样返回、不做大小端转换。后果是 magic cookie
-// 里的 frameLength 被按小端读成 0x00100000（正确值 0x00001000=4096），进而按 1MB
-// 的帧长分配预测器/混音缓冲并驱动解码 —— issue #249 的设备端 SIGSEGV 就出在这里。
-//
-// Android NDK 的编译目标全部是小端（armeabi-v7a 的 __ARM_ARCH 也可能不设 __ARMEL__），
-// 因此直接用编译器内建的字节序宏判断，比列举架构可靠。
-#if defined(__i386__) || defined(__x86_64__) || defined(TARGET_OS_WIN32)
-#define TARGET_RT_LITTLE_ENDIAN 1
-#elif defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-#define TARGET_RT_LITTLE_ENDIAN 1
-#elif defined(__LITTLE_ENDIAN__) || defined(_M_ARM64) || defined(__aarch64__) || \
-    defined(__ARMEL__) || defined(__ARMEB__) && 0
+// 本项目原生库只构建 Android arm64-v8a（小端），用编译器内建字节序宏判定即可。
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 #define TARGET_RT_LITTLE_ENDIAN 1
 #endif
 
@@ -181,4 +169,3 @@ void Swap32(uint32_t * inUInt32)
 {
 	*inUInt32 = BSWAP32(*inUInt32);
 }
-

@@ -5,9 +5,9 @@ class ReleaseInfo {
     required this.version,
     required this.htmlUrl,
     this.body = '',
-    this.windowsZipUrl,
-    this.windowsZipSize,
-    this.windowsZipDigest,
+    this.windowsMsiUrl,
+    this.windowsMsiSize,
+    this.windowsMsiDigest,
   });
 
   /// 由 GitHub tag 构造：剥离 `v` 前缀写入 [version] 供展示与比较。
@@ -15,9 +15,9 @@ class ReleaseInfo {
     required String tagName,
     required String htmlUrl,
     String body = '',
-    String? windowsZipUrl,
-    int? windowsZipSize,
-    String? windowsZipDigest,
+    String? windowsMsiUrl,
+    int? windowsMsiSize,
+    String? windowsMsiDigest,
   }) {
     final tag = tagName.trim();
     final bare = (tag.startsWith('v') || tag.startsWith('V'))
@@ -28,9 +28,9 @@ class ReleaseInfo {
       version: bare,
       htmlUrl: htmlUrl,
       body: body,
-      windowsZipUrl: windowsZipUrl,
-      windowsZipSize: windowsZipSize,
-      windowsZipDigest: windowsZipDigest,
+      windowsMsiUrl: windowsMsiUrl,
+      windowsMsiSize: windowsMsiSize,
+      windowsMsiDigest: windowsMsiDigest,
     );
   }
 
@@ -46,14 +46,14 @@ class ReleaseInfo {
   /// Release 说明；Windows 更新提示中展示。
   final String body;
 
-  /// 当前 Release 的 Windows 便携版 ZIP 下载地址。
-  final String? windowsZipUrl;
+  /// 当前 Release 的 Windows x64 MSI 安装包下载地址。
+  final String? windowsMsiUrl;
 
-  /// Windows ZIP 字节数。
-  final int? windowsZipSize;
+  /// Windows MSI 字节数。
+  final int? windowsMsiSize;
 
   /// GitHub 提供的资产摘要（通常为 `sha256:<hex>`）。
-  final String? windowsZipDigest;
+  final String? windowsMsiDigest;
 }
 
 /// Release 数据来源抽象：让 [UpdateCheckService] 可在测试中注入假实现，不联网。

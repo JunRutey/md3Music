@@ -122,13 +122,16 @@ android {
         // TV 版 = tv flavor（true）；lite/full 为 false。
         buildConfigField("boolean", "FEATURE_TV", "false")
         // 渲染引擎 manifest 静态开关，默认 Impeller（true）。Flutter 3.44 只认
-        // manifest 静态值；构建 Skia 版用 -Pmd3EnableImpeller=false
-        // （见 scripts/tasks/android_skia.ps1）。仅此一处、无 flavor，产物名不含引擎标识。
-        manifestPlaceholders["enableImpeller"] = providers.gradleProperty("md3EnableImpeller").getOrElse("true")
-        // USB 独占输出 C++ 驱动：只编译与 jniLibs 相同的 4 个 ABI
+        // manifest 静态值。正式包固定 Impeller，不再提供 Skia 构建开关。
+        manifestPlaceholders["enableImpeller"] = "true"
+        // 所有原生库（jniLibs 与 CMake USB 驱动）统一只打包 arm64-v8a。
+        ndk {
+            abiFilters("arm64-v8a")
+        }
+        // USB 独占输出 C++ 驱动同样只编译 arm64-v8a。
         externalNativeBuild {
             cmake {
-                abiFilters("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+                abiFilters("arm64-v8a")
             }
         }
     }
@@ -332,4 +335,3 @@ tasks.matching { it.name.startsWith("compile") && it.name.endsWith("JavaWithJava
             )
         }
     }
-

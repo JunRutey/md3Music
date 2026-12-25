@@ -3,8 +3,8 @@ description: 下载上游 kugou-api-core Release 预编译宿主库（.so/.dll�
 
 # 上游 kugou-api-core 的 release.yml 会在每个内核 tag 发布时构建并上传：
 #   libkugou_server-android-arm64-v8a.so  (+ .sha256)
-#   libkugou_server-android-armeabi-v7a.so (+ .sha256)
 #   kugou_server-windows-x86_64.dll      (+ .sha256)
+# 本项目只支持 Android arm64-v8a 与 Windows x64，其他 ABI 一律拒绝。
 # 本 action 只下载与放置，失败即报错退出，不静默回退到仓库内可能过期的 .so。
 
 inputs:
@@ -17,7 +17,7 @@ inputs:
     required: false
     default: 'JunRutey/kugou-api-core'
   android-abis:
-    description: 需要放置到 jniLibs 的 ABI（空格分隔：arm64-v8a / armeabi-v7a；留空则跳过 Android）
+    description: 需要放置到 jniLibs 的 Android ABI（仅支持 arm64-v8a；留空则跳过 Android）
     required: false
     default: ''
   windows:
@@ -71,7 +71,7 @@ runs:
 
         for abi in $ANDROID_ABIS; do
           case "$abi" in
-            arm64-v8a|armeabi-v7a) ;;
+            arm64-v8a) ;;
             *) echo "::error::不支持的预编译 Android ABI：$abi"; exit 1 ;;
           esac
           dest="android/app/src/main/jniLibs/${abi}/libkugou_server.so"

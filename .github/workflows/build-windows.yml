@@ -1,6 +1,6 @@
-name: Build Windows (portable zip)
+name: Build Windows (MSI)
 
-# 手动构建 Windows 便携版 zip（不编译 Rust，直接下载上游 kugou-api-core Release 预编译 DLL）。
+# 手动构建 Windows x64 MSI 安装包（不编译 Rust，直接下载上游 kugou-api-core Release 预编译 DLL）。
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 concurrency:
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build-windows:
-    name: Build Windows portable
+    name: Build Windows x64 MSI
     runs-on: windows-2022
     timeout-minutes: 60
 
@@ -34,7 +34,6 @@ jobs:
         uses: ./.github/actions/prebuilt-kernel
         with:
           kernel-version: ${{ inputs.kernel_version }}
-          android-abis: ''
           windows: 'true'
 
       - name: Install unzip for flutter-action
@@ -50,6 +49,10 @@ jobs:
       - name: Flutter build windows
         run: |
           flutter pub get
+          flutter test --reporter expanded --concurrency=1 `
+            test/modules/update/github_release_client_test.dart `
+            test/modules/update/windows_update_service_test.dart `
+            test/modules/update/windows_update_dialog_test.dart
           flutter build windows --release --dart-define=APP_VERSION=ci-${{ github.sha }} --dart-define=MD3_RENDER_ENGINE=impeller
 
       - name: Copy prebuilt DLL to Release
@@ -72,15 +75,33 @@ jobs:
           Copy-Item $dlls.FullName build/windows/x64/runner/Release/ -Force
           Write-Host "已随包 $($dlls.Count) 个运行库"
 
-      - name: Package portable zip
+      - name: Package x64 MSI
         shell: pwsh
         run: |
-          ./scripts/tasks/windows.ps1 -PackageOnly -NoPause -OutDir .
+          ./scripts/tasks/windows.ps1 -PackageOnly -NoPause -OutDir build/msi
+
+      - name: Verify MSI payload via administrative install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msis = @(Get-ChildItem build/msi/*.msi)
+          if ($msis.Count -ne 1) { throw "预期恰好 1 个 MSI，实际 $($msis.Count) 个" }
+          $msi = $msis[0]
+          $verifyDir = Join-Path $PWD 'build/msi-verify'
+          & msiexec.exe /a $msi.FullName /qn "TARGETDIR=$verifyDir"
+          if ($LASTEXITCODE -ne 0) { throw "MSI 管理安装校验失败，退出码 $LASTEXITCODE" }
+          foreach ($name in @('md3Music.exe', 'flutter_windows.dll', 'kugou_server.dll', 'vcruntime140.dll')) {
+            if (-not (Get-ChildItem -LiteralPath $verifyDir -Recurse -Filter $name -File)) {
+              throw "MSI 解包后缺少 $name"
+            }
+          }
+          Write-Host "MSI 校验通过：$($msi.Name) ($([math]::Round($msi.Length / 1MB, 1)) MB)"
+          Remove-Item -LiteralPath $verifyDir -Recurse -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: md3music-windows
-          path: md3music-windows-*.zip
+          name: md3music-windows-msi
+          path: build/msi/*.msi
           if-no-files-found: error
           retention-days: 30

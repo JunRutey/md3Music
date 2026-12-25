@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Windows 桌面一键打包：产出便携版 zip。
+  Windows 桌面一键打包：产出 x64 MSI 安装包。
 
 .DESCRIPTION
   完整流程：
@@ -12,9 +12,9 @@
     4. 把 kugou_server.dll 复制到 exe 同目录
     5. 准备并复制 ONNX Runtime 与深度模型到 exe 同目录（仅 -With3D；缺失时按需下载）
     6. 把 VC++ 运行库（Microsoft.VC*.CRT）复制到 exe 同目录
-    7. 将 Release 放入 App/，生成根目录启动器并压缩为便携版 zip
+    7. 用 WiX 将 Release 打包为 per-user x64 MSI（安装到 %LOCALAPPDATA%\Programs\MD3Music）
 
-  产出：build\windows\md3music-windows-<版本>.zip（拷到任意 Windows 机器解压即用）
+  产出：build\windows\md3music-windows-<版本>.msi
 
   默认打包**不含** 3D 封面版本：不下载/不复制 onnxruntime*.dll 与 depth_model\，
   且 Dart 侧不传编译期开关（kDepthCoverAvailable 恒 false，3D 入口与整条深度管线
@@ -31,13 +31,13 @@
   并把 ONNX Runtime 运行时与深度模型随包（缺失时自动下载）。默认不含。
 
 .PARAMETER OutDir
-  zip 输出目录（默认 build\windows\）。
+  MSI 输出目录（默认 build\windows\）。
 
 .PARAMETER PackageOnly
   仅打包已有 Release（CI 已完成 Flutter/Rust 构建及运行库复制时使用）。
 
 .PARAMETER PackageVersion
-  覆盖 zip 文件名中的版本号（正式 CI 使用 tag 版本）；不修改 pubspec 或应用版本。
+  覆盖 MSI 文件名中的版本号（正式 CI 使用 tag 版本）；不修改 pubspec 或应用版本。
 
 .PARAMETER NoPause
   结束时不等待按键（CI/被其他脚本调用时使用）。
@@ -351,7 +351,7 @@ if (-not $needRust -and -not $SkipRust) {
     # d) 现存 dll 不是 MSVC 编的（或来路不明）也必须重编。
     #    build_desktop.ps1 的 MSVC / MinGW 两条路线写同一个 target\release\kugou_server.dll，
     #    a)~c) 只看存在性与时间戳，因此一份先前用 GNU toolchain 产出的 MinGW dll 会被判定为
-    #    "最新"直接打包。它依赖 libgcc_s_seh-1.dll / libwinpthread-1.dll，便携包里没有 →
+    #    "最新"直接打包。它依赖 libgcc_s_seh-1.dll / libwinpthread-1.dll，MSI 里没有 →
     #    用户机上 DynamicLibrary.open 失败 → App 能开但完全不能联网。
     if (-not $needRust) {
         $stamp = Get-DllToolchainStamp
@@ -380,7 +380,7 @@ if ($needRust) {
         $stamp = Get-DllToolchainStamp
         if ($stamp -notlike '*-msvc') {
             Write-Warn "现存 kugou_server.dll $(if ($stamp) { "由 $stamp 编译" } else { '来路不明' })。"
-            Write-Warn '非 MSVC 版本依赖 MinGW 运行库（libgcc_s_seh-1.dll 等），便携包不含这些文件，'
+            Write-Warn '非 MSVC 版本依赖 MinGW 运行库（libgcc_s_seh-1.dll 等），MSI 不含这些文件，'
             Write-Warn '目标机上会加载失败导致 App 完全不能联网。建议去掉 -SkipRust 重编。'
         }
     }
@@ -488,14 +488,95 @@ if (-not $crtBundled) {
     $crtBundled = Test-Path -LiteralPath (Join-Path $ReleaseDir 'vcruntime140.dll')
 }
 
-# ---------- 7. 整理便携目录并压缩（本地与 CI 共用） ----------
-# Flutter runner 的插件 / 引擎 DLL 必须与真正的 md3Music.exe 同目录，
-# 所以把完整 Release 放到「App」中；zip 根目录放一个同名启动器，
-# 用户解压后第一眼就能看到并双击 md3Music.exe。
-Write-Step '整理目录并压缩便携版 zip'
-# onnxruntime.dll 与 depth_model\*.onnx 只在 -With3D 时才进必检项：那种构建带了
-# ENABLE_DEPTH_3D=true，缺任何一件都会打出一个「3D 封面能开但一按就报错」的残包，
-# 宁可在压缩前就失败。
+# ---------- 7. 生成 x64 per-user MSI（本地与 CI 共用，WiX Toolset 3.x） ----------
+function Resolve-WixTool([string]$Name) {
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $pf86 = [Environment]::GetFolderPath('ProgramFilesX86')
+    foreach ($ver in @('v3.14', 'v3.11', 'v3.10')) {
+        $candidate = Join-Path $pf86 "WiX Toolset $ver\bin\$Name.exe"
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    throw "未找到 WiX 工具 $Name（需 WiX Toolset 3.x；GitHub windows-2022 runner 已预装 3.14）"
+}
+
+function Get-ShaHex([string]$Text) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))) -replace '-') }
+    finally { $sha.Dispose() }
+}
+
+function Get-MsiGuidFromKey([string]$Key) {
+    $hex = Get-ShaHex $Key
+    return "$($hex.Substring(0,8))-$($hex.Substring(8,4))-$($hex.Substring(12,4))-$($hex.Substring(16,4))-$($hex.Substring(20,12))"
+}
+
+# 生成 Files.wxs：保留 Release 的目录层级（Flutter 插件/引擎要求 DLL 与 exe 同目录、
+# 资源位于 data/ 下），每个文件一个 Component，GUID 由相对路径稳定派生以支持升级替换。
+function Write-ReleaseWxs([string]$SourceDir, [string]$OutWxs, [string]$WixNamespace) {
+    $componentIds = New-Object 'System.Collections.Generic.List[string]'
+    $settings = New-Object System.Xml.XmlWriterSettings
+    $settings.Indent = $true
+    $settings.Encoding = New-Object System.Text.UTF8Encoding($false)
+    $writer = [System.Xml.XmlWriter]::Create($OutWxs, $settings)
+
+    $writeChildren = $null
+    $writeChildren = {
+        param([string]$DirPath, [string]$RelDir)
+        $files = @(Get-ChildItem -LiteralPath $DirPath -File | Where-Object { $_.Extension -ne '.pdb' } | Sort-Object Name)
+        foreach ($file in $files) {
+            $rel = if ($RelDir) { "$RelDir\$($file.Name)" } else { $file.Name }
+            $hash = Get-ShaHex $rel
+            $cmpId = 'cmp_' + $hash.Substring(0, 32).ToLowerInvariant()
+            $filId = 'fil_' + $hash.Substring(0, 32).ToLowerInvariant()
+            $componentIds.Add($cmpId)
+            $writer.WriteStartElement('Component', $WixNamespace)
+            $writer.WriteAttributeString('Id', $cmpId)
+            $writer.WriteAttributeString('Guid', (Get-MsiGuidFromKey "file:$rel"))
+            $writer.WriteStartElement('File', $WixNamespace)
+            $writer.WriteAttributeString('Id', $filId)
+            $writer.WriteAttributeString('Source', $file.FullName)
+            $writer.WriteAttributeString('KeyPath', 'yes')
+            $writer.WriteEndElement()
+            $writer.WriteEndElement()
+        }
+        $subdirs = @(Get-ChildItem -LiteralPath $DirPath -Directory | Sort-Object Name)
+        foreach ($sub in $subdirs) {
+            $rel = if ($RelDir) { "$RelDir\$($sub.Name)" } else { $sub.Name }
+            $dirId = 'dir_' + (Get-ShaHex "dir:$rel").Substring(0, 24).ToLowerInvariant()
+            $writer.WriteStartElement('Directory', $WixNamespace)
+            $writer.WriteAttributeString('Id', $dirId)
+            $writer.WriteAttributeString('Name', $sub.Name)
+            & $writeChildren $sub.FullName $rel
+            $writer.WriteEndElement()
+        }
+    }
+
+    try {
+        $writer.WriteStartElement('Wix', $WixNamespace)
+        $writer.WriteStartElement('Fragment', $WixNamespace)
+        $writer.WriteStartElement('DirectoryRef', $WixNamespace)
+        $writer.WriteAttributeString('Id', 'INSTALLFOLDER')
+        & $writeChildren $SourceDir ''
+        $writer.WriteEndElement()
+        $writer.WriteEndElement()
+        $writer.WriteStartElement('Fragment', $WixNamespace)
+        $writer.WriteStartElement('ComponentGroup', $WixNamespace)
+        $writer.WriteAttributeString('Id', 'ReleaseComponents')
+        foreach ($id in $componentIds) {
+            $writer.WriteStartElement('ComponentRef', $WixNamespace)
+            $writer.WriteAttributeString('Id', $id)
+            $writer.WriteEndElement()
+        }
+        $writer.WriteEndElement()
+        $writer.WriteEndElement()
+        $writer.WriteEndElement()
+    } finally {
+        $writer.Dispose()
+    }
+}
+
+Write-Step '生成 Windows x64 MSI 安装包'
 $requiredFiles = @('md3Music.exe', 'flutter_windows.dll', 'kugou_server.dll', 'data\flutter_assets')
 if ($With3D) {
     $requiredFiles += @('onnxruntime.dll', 'depth_model\depth_anything_v2_vits_q4f16.onnx')
@@ -508,250 +589,74 @@ foreach ($required in $requiredFiles) {
 if (-not $OutDir) { $OutDir = Join-Path $RepoRoot 'build\windows' }
 if (-not [System.IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path $RepoRoot $OutDir }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$version = if ($PackageVersion) { $PackageVersion } else { Get-PubspecVersion }
-if ($version -notmatch '^[0-9][0-9A-Za-z.+-]*$') { throw "无效打包版本号：$version" }
-$packageSuffix = if ($PackageLabel) { "-$PackageLabel" } else { '' }
-$zip = Join-Path $OutDir "md3music-windows-$version$packageSuffix.zip"
-$stageRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'tmp'))
-$stageDir = [System.IO.Path]::GetFullPath((Join-Path $stageRoot "md3music-portable-$version-$PID"))
-if (-not $stageDir.StartsWith($stageRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "临时打包目录越界：$stageDir"
+
+$rawVersion = if ($PackageVersion) { $PackageVersion } else { Get-PubspecVersion }
+$labelVersion = $rawVersion -replace '[^0-9A-Za-z._-]', ''
+$numericMatch = [regex]::Match($rawVersion, '^(\d+)\.(\d+)(?:\.(\d+))?')
+if (-not $numericMatch.Success) { throw "版本号无法转换为 MSI 三段数字版本：$rawVersion" }
+$major = [int]$numericMatch.Groups[1].Value
+$minor = [int]$numericMatch.Groups[2].Value
+$build = if ($numericMatch.Groups[3].Success) { [int]$numericMatch.Groups[3].Value } else { 0 }
+if ($major -gt 255 -or $minor -gt 255 -or $build -gt 65535) {
+    throw "MSI ProductVersion 超出范围（主/次 ≤255，构建 ≤65535）：$rawVersion"
 }
-$appDir = Join-Path $stageDir 'App'
-if (Test-Path -LiteralPath $stageDir) { throw "临时打包目录已存在，为避免覆盖已停止：$stageDir" }
-if (Test-Path $zip) { Remove-ItemBypass $zip }
-New-Item -ItemType Directory -Force -Path $appDir | Out-Null
+$msiVersion = "$major.$minor.$build"
+$packageSuffix = if ($PackageLabel) { "-$PackageLabel" } else { '' }
+$msi = Join-Path $OutDir "md3music-windows-$labelVersion$packageSuffix.msi"
+if (Test-Path -LiteralPath $msi) { Remove-ItemBypass $msi }
+
+$candle = Resolve-WixTool 'candle.exe'
+$light  = Resolve-WixTool 'light.exe'
+$productWxs = Join-Path $RepoRoot 'windows\installer\Product.wxs'
+$iconPath = Join-Path $RepoRoot 'windows\runner\resources\app_icon.ico'
+if (-not (Test-Path -LiteralPath $productWxs)) { throw "缺少 WiX 定义文件：$productWxs" }
+if (-not (Test-Path -LiteralPath $iconPath)) { throw "应用图标不存在：$iconPath" }
+
+$workRoot = Join-Path $RepoRoot 'build\msi-package'
+$workDir = Join-Path $workRoot ("pkg-$PID-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$stageDir = Join-Path $workDir 'stage'
+$objDir = Join-Path $workDir 'obj'
+$filesWxs = Join-Path $workDir 'Files.wxs'
+New-Item -ItemType Directory -Force -Path $stageDir, $objDir | Out-Null
 try {
-    Copy-Item -Path (Join-Path $ReleaseDir '*') -Destination $appDir -Recurse -Force
-    # 默认不打 3D：Release 里可能残留上一次 3D 构建的运行时/模型 —— windows/CMakeLists.txt
-    # 的 depth_runtime_copy / depth_model_copy 都是 ALL 目标，只要 windows/vendor 与模型
-    # 就位，每次 flutter build windows 都会把它们复制进 Release。这里在**暂存副本**上
-    # 剔除（不动 build 目录本身），保证默认 zip 真正是「零 3D 产物」。
+    Copy-Item -Path (Join-Path $ReleaseDir '*') -Destination $stageDir -Recurse -Force
+    # 默认不含 3D：暂存副本中剔除历史构建残留的 ORT / 深度模型与旧字体。
     if (-not $With3D) {
-        foreach ($stale in @(Get-ChildItem -Path (Join-Path $appDir 'onnxruntime*.dll') -File -ErrorAction SilentlyContinue)) {
+        foreach ($stale in @(Get-ChildItem -Path (Join-Path $stageDir 'onnxruntime*.dll') -File -ErrorAction SilentlyContinue)) {
             Remove-ItemBypass $stale.FullName
         }
-        Remove-ItemBypass (Join-Path $appDir 'depth_model')
-        # 旧字体残留：CMake 安装列表改过字体后，旧字体不会被 INSTALL 自动删除，
-        # 暂存整目录拷贝会把它们混进 zip。在暂存副本上剔除所有非当前安装名单的字体。
-        # 注意保留随字体分发的授权文本（OFL.txt）：SIL OFL 条件 2 要求授权文件与
-        # 字体一同分发，剔除逻辑不能把它当"旧残留"删掉。
+        Remove-ItemBypass (Join-Path $stageDir 'depth_model')
         $keepEntries = @('MD3MusicSans.ttf', 'OFL.txt')
-        foreach ($stale in @(Get-ChildItem -Path (Join-Path $appDir 'data/fonts/*') -File -ErrorAction SilentlyContinue)) {
+        foreach ($stale in @(Get-ChildItem -Path (Join-Path $stageDir 'data\fonts\*') -File -ErrorAction SilentlyContinue)) {
             if ($keepEntries -notcontains $stale.Name) { Remove-ItemBypass $stale.FullName }
         }
     }
-    $launcherPath = Join-Path $stageDir 'md3Music.exe'
-    $launcherNamespace = 'Md3Portable' + [Guid]::NewGuid().ToString('N')
-    $launcherSource = @"
-using System;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using Microsoft.Win32;
-namespace $launcherNamespace {
-  internal static class EntryPoint {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int MessageBox(IntPtr owner, string text, string caption, uint type);
 
-    // 用 RtlGetVersion 而不是 Environment.OSVersion / GetVersionEx：后者受兼容性清单
-    // 影响会谎报（本机实测 Environment.OSVersion 返回 6.2.9200 = Win8，真实是
-    // build 26300）。按前者判断会把**所有**机器都误拦。
-    [DllImport("ntdll.dll")]
-    private static extern int RtlGetVersion(ref RTL_OSVERSIONINFOEXW info);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr LoadLibraryW(string path);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool FreeLibrary(IntPtr module);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct RTL_OSVERSIONINFOEXW {
-      public uint dwOSVersionInfoSize;
-      public uint dwMajorVersion;
-      public uint dwMinorVersion;
-      public uint dwBuildNumber;
-      public uint dwPlatformId;
-      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-      public string szCSDVersion;
-    }
-
-    // App\md3Music.exe 的导入表真实依赖 api-ms-win-core-console-l1-2-0.dll 等 API set，
-    // 它们随 Windows 10 1703（build 15063）才进入系统。更老的系统（1607 / build 14393、
-    // LTSB 2016）双击会直接弹「无法启动此程序，因为计算机中丢失
-    // api-ms-win-core-console-l1-2-0.dll」，用户只会以为包坏了（issue #253）。
-    private const uint kMinBuild = 15063;
-    private const string kApiSetProbe = "api-ms-win-core-console-l1-2-0.dll";
-
-    private static uint GetOsBuild() {
-      var info = new RTL_OSVERSIONINFOEXW();
-      info.dwOSVersionInfoSize = (uint)Marshal.SizeOf(typeof(RTL_OSVERSIONINFOEXW));
-      if (RtlGetVersion(ref info) != 0) return 0;
-      if (info.dwMajorVersion < 10) return 0;
-      return info.dwBuildNumber;
-    }
-
-    // api set 由加载器按 apiset schema 解析到真实宿主 DLL，System32 下**没有**同名
-    // 实体文件（本机实测 File.Exists 为 false）。所以只能用 LoadLibrary 真加载一次；
-    // 用 File.Exists 会永远为假，把所有机器都拦掉。
-    private static bool HasRequiredApiSets() {
-      IntPtr h = LoadLibraryW(kApiSetProbe);
-      if (h == IntPtr.Zero) return false;
-      FreeLibrary(h);
-      return true;
-    }
-
-    /// 让系统在 App\md3Music.exe 崩溃（含 0xC0000409 __fastfail）时落一份 minidump。
-    ///
-    /// 走 WER LocalDumps 的**当前用户**分支（HKCU），不需要管理员权限，也不动 HKLM。
-    /// 只在用户尚未配置过同名键时写入，避免覆盖既有设置。
-    /// issue #253 的 0xC0000409 就是靠这东西取证 —— 没有转储只能靠猜。
-    private static void EnsureCrashDumps(string appExe) {
-      try {
-        string baseKey = @"Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\"
-            + Path.GetFileName(appExe);
-        using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(baseKey)) {
-          if (existing != null) return;
-        }
-        string dumpDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            @"MD3Music\crash-dumps");
-        Directory.CreateDirectory(dumpDir);
-        using (RegistryKey key = Registry.CurrentUser.CreateSubKey(baseKey)) {
-          if (key == null) return;
-          key.SetValue("DumpFolder", dumpDir, RegistryValueKind.ExpandString);
-          // 1 = mini dump：够还原调用栈，体积可控（full dump 动辄数百 MB）。
-          key.SetValue("DumpType", 1, RegistryValueKind.DWord);
-          key.SetValue("DumpCount", 5, RegistryValueKind.DWord);
-        }
-      } catch {
-        // 拿不到注册表权限也不能拦住启动，静默跳过。
-      }
-    }
-
-    public static int Main(string[] args) {
-      string root = AppDomain.CurrentDomain.BaseDirectory;
-      string appDir = Path.Combine(root, "App");
-      string appPath = Path.Combine(appDir, "md3Music.exe");
-      if (args.Length == 1 && args[0] == "--md3-portable-check") return File.Exists(appPath) ? 0 : 2;
-      if (!File.Exists(appPath)) {
-        MessageBox(IntPtr.Zero, "App\\md3Music.exe was not found. Please check the portable package.", "MD3Music", 0x10);
-        return 2;
-      }
-
-      // 系统版本闸门（读不到 build 时放行，不因探测失败去拦用户）。
-      uint build = GetOsBuild();
-      if (build != 0 && build < kMinBuild) {
-        MessageBox(IntPtr.Zero,
-            "MD3Music 便携版需要 Windows 10 1703（build 15063）或更高版本。\n"
-            + "当前系统 build " + build + " 缺少应用依赖的系统组件，无法启动。\n\n"
-            + "Windows 10 1703 之前的版本（如 1607 / LTSB 2016）不再受支持。",
-            "MD3Music 需要更高版本的 Windows", 0x10);
-        return 3;
-      }
-      if (!HasRequiredApiSets()) {
-        MessageBox(IntPtr.Zero,
-            "MD3Music 便携版缺少系统组件：\n" + kApiSetProbe + "\n\n"
-            + "这通常表示系统版本过低（低于 Windows 10 1703），或系统组件被精简。\n"
-            + "请升级 Windows 或换用完整的系统镜像后重试。",
-            "MD3Music 缺少系统组件", 0x10);
-        return 3;
-      }
-
-      var start = new ProcessStartInfo(appPath);
-      start.WorkingDirectory = appDir;
-      start.UseShellExecute = false;
-      // 崩溃取证：传 --md3-no-crash-dumps 可跳过（排障时用来对照）。
-      if (!(args.Length > 0 && args[0] == "--md3-no-crash-dumps")) EnsureCrashDumps(appPath);
-      // —— P3：不要走 ProcessStartInfo.EnvironmentVariables ——
-      // 旧写法 start.EnvironmentVariables["PATH"] = ... 有两个坑：
-      //   1) 它的 getter 会把当前进程**全部**环境变量枚举一遍再整块重建（本机实测
-      //      约 98 个），纯属无谓开销；
-      //   2) 对畸形环境不健壮：若环境块里存在仅大小写不同的重复键（如 http_proxy
-      //      与 HTTP_PROXY 同时存在），getter 内部构造 Hashtable 会抛
-      //      ArgumentException（Hashtable.Insert），启动器直接崩成 0xE0434352。
-      //      （注意：EnvironmentVariables 本身是大小写不敏感的 StringDictionaryWithComparer，
-      //      直接对索引器赋值不崩，崩在 getter 建表那一步。）
-      // UseShellExecute=false 时子进程本就继承父进程环境块，因此改自己的 PATH 再启动
-      // 即可，等价且更省。
-      string path = Environment.GetEnvironmentVariable("PATH") ?? String.Empty;
-      Environment.SetEnvironmentVariable("PATH", appDir + Path.PathSeparator + path);
-      Process.Start(start);
-      return 0;
-    }
-  }
-}
-"@
-    # PowerShell 7 的 Add-Type 只支持生成程序集库，传 WindowsApplication 会失败；
-    # 使用 Windows 自带的 .NET Framework C# 编译器生成无控制台窗口的启动器。
-    $cscPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    if (-not (Test-Path -LiteralPath $cscPath)) { throw "未找到 C# 编译器：$cscPath" }
-    $launcherSourcePath = Join-Path $stageDir 'launcher.cs'
-    Set-Content -LiteralPath $launcherSourcePath -Value $launcherSource -Encoding UTF8
-    & $cscPath /nologo /target:winexe "/out:$launcherPath" $launcherSourcePath
-    if ($LASTEXITCODE -ne 0) { throw "便携版启动器编译失败，csc 退出码 $LASTEXITCODE" }
-    if (-not (Test-Path -LiteralPath $launcherPath)) { throw '便携版根目录启动器生成失败' }
-
-    # 将正式应用的多尺寸图标写入根目录启动器，Explorer 和任务栏可直接显示品牌图标。
-    $iconPath = Join-Path $RepoRoot 'windows\runner\resources\app_icon.ico'
-    if (-not (Test-Path -LiteralPath $iconPath)) { throw "应用图标不存在：$iconPath" }
-    $iconNamespace = 'Md3IconResource' + [Guid]::NewGuid().ToString('N')
-    $iconApi = @"
-using System;
-using System.Runtime.InteropServices;
-namespace $iconNamespace {
-  public static class ResourceWriter {
-    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-    static extern IntPtr BeginUpdateResource(string file, bool deleteExisting);
-    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-    static extern bool UpdateResource(IntPtr update, IntPtr type, IntPtr name, ushort language, byte[] data, uint size);
-    [DllImport("kernel32.dll", SetLastError=true)]
-    static extern bool EndUpdateResource(IntPtr update, bool discard);
-    static IntPtr Id(int value) { return new IntPtr(value); }
-    public static void Apply(string exe, string ico) {
-      byte[] bytes = System.IO.File.ReadAllBytes(ico);
-      if (bytes.Length < 6 || bytes[0] != 0 || bytes[1] != 0 || bytes[2] != 1) throw new InvalidOperationException("Invalid ICO file");
-      int count = bytes[4] | (bytes[5] << 8);
-      if (count < 1) throw new InvalidOperationException("Invalid ICO file");
-      IntPtr update = BeginUpdateResource(exe, false);
-      if (update == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-      try {
-        byte[] group = new byte[6 + 14 * count];
-        Buffer.BlockCopy(bytes, 0, group, 0, 6);
-        for (int i = 0; i < count; i++) {
-          int entry = 6 + 16 * i;
-          int size = bytes[entry + 8] | (bytes[entry + 9] << 8) | (bytes[entry + 10] << 16) | (bytes[entry + 11] << 24);
-          int offset = bytes[entry + 12] | (bytes[entry + 13] << 8) | (bytes[entry + 14] << 16) | (bytes[entry + 15] << 24);
-          if (size < 1 || offset < 0 || offset + size > bytes.Length) throw new InvalidOperationException("Invalid ICO image entry");
-          byte[] image = new byte[size]; Buffer.BlockCopy(bytes, offset, image, 0, size);
-          if (!UpdateResource(update, Id(3), Id(i + 1), 0, image, (uint)image.Length)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-          Buffer.BlockCopy(bytes, entry, group, 6 + 14 * i, 12);
-          group[6 + 14 * i + 12] = (byte)(i + 1); group[6 + 14 * i + 13] = 0;
-        }
-        if (!UpdateResource(update, Id(14), Id(1), 0, group, (uint)group.Length)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        if (!EndUpdateResource(update, false)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-      } catch { EndUpdateResource(update, true); throw; }
-    }
-  }
-}
-"@
-    Add-Type -TypeDefinition $iconApi -Language CSharp
-    $iconWriter = "$iconNamespace.ResourceWriter" -as [type]
-    $iconArgs = New-Object object[] 2
-    $iconArgs[0] = [string]$launcherPath
-    $iconArgs[1] = [string]$iconPath
-    $null = $iconWriter.GetMethod('Apply').Invoke($null, $iconArgs)
-    if (Test-Path $zip) { Remove-ItemBypass $zip }
-    Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zip -CompressionLevel Optimal
+    Write-ReleaseWxs -SourceDir $stageDir -OutWxs $filesWxs -WixNamespace 'http://schemas.microsoft.com/wix/2006/wi'
+    $candleArgs = @(
+        '-nologo', '-arch', 'x64',
+        "-dVersion=$msiVersion",
+        "-dIconPath=$iconPath",
+        '-out', ($objDir + '\'),
+        $productWxs, $filesWxs
+    )
+    Invoke-Native { & $candle @candleArgs }
+    $lightArgs = @(
+        '-nologo',
+        '-out', $msi,
+        (Join-Path $objDir 'Product.wixobj'),
+        (Join-Path $objDir 'Files.wixobj')
+    )
+    Invoke-Native { & $light @lightArgs }
 } finally {
-    Remove-ItemBypass $stageDir
+    Remove-ItemBypass $workDir
 }
-Write-Ok "$zip  $([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB"
 
+if (-not (Test-Path -LiteralPath $msi)) { throw "MSI 生成失败：$msi" }
+Write-Ok "$msi  $([math]::Round((Get-Item $msi).Length / 1MB, 1)) MB（ProductVersion=$msiVersion）"
 Write-Step '打包完成'
-Write-Host "便携版：$zip" -ForegroundColor Green
-Write-Host '解压后根目录直接双击 md3Music.exe；App 文件夹包含实际应用与全部运行依赖。' -ForegroundColor Green
+Write-Host "MSI 安装包：$msi" -ForegroundColor Green
+Write-Host '安装位置：%LOCALAPPDATA%\Programs\MD3Music（当前用户安装，无需管理员权限）' -ForegroundColor Green
 if (-not $crtBundled) {
     Write-Host '注意：本次未能随包 VC++ 运行库，目标机若未装「VC++ 2015-2022 可再发行组件包 (x64)」会启动失败。' -ForegroundColor Yellow
 }

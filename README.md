@@ -5,12 +5,12 @@
 > 默认入口 `lib/main.dart` 为极简音频保存器，保留 **搜索歌曲、账号收藏、原版精简播放器、保存高品质音频**，以及保存所需的酷狗登录/VIP 凭证刷新。登录后顶栏与账号面板展示酷狗头像和昵称；「收藏」页直接读取账号的「我喜欢」歌单，容量大时按页增量加载并可多选批量保存，列表显示真实专辑封面。播放器从原完整应用精简迁移：沿用原 `AudioService` 的单路主播放器音频焦点与高码率缓冲配置（修复 `audio_session` 与 Media3 双焦点内斗导致的起播即暂停），提供封面播放条/展开播放页、进度拖动、上一首/下一首、播放列表、红心收藏写回，以及试听保护、提前中断续播、平台错误恢复与 CDN 限速降档；歌词、音效、投屏、MV 等扩展功能未迁入。原完整应用入口归档在 `lib/legacy_main.dart`，默认界面不再可达其任何页面。Android 端登录后若响应缺少 `vip_token`，会通过 `/login/token` 刷新凭证后再保存；仍只接受有效 VIP 获取的无损及以上完整音频。更高音质（Hi-Res/蝰蛇母带/全无损 WAV）的后续可行性见 [音质评估报告](docs/audio-quality-assessment.md)，本版变更见 [v6.6.5 发行说明](docs/release-notes-v6.6.5.md)。
 >
 > GitHub Actions 工作流已精简为 4 个职责互不重叠的流程：
-> - `Android Release`（`.github/workflows/android-release.yml`）：唯一正式发版入口，支持推送 `v*` 标签（自动构建标准 / 随身听 / TV 全套 APK + Windows 便携版）或手动触发（可选 `lite` 单包或 `all` 全套、可选附带 Windows zip）。正式签名使用持久密钥（`SIGNING_KEYSTORE_BASE64` 等四个 Secrets 注入），证书 SHA-256：`03:3C:57:9F:09:22:DC:C9:96:3F:76:DF:6F:1B:F1:86:DB:B7:33:23:5F:FA:D7:B6:2B:1A:00:8E:AF:F3:DD:99`。
+> - `Android Release`（`.github/workflows/android-release.yml`）：唯一正式发版入口，推送 `v*` 标签时构建 **标准 arm64-v8a APK + Windows x64 MSI** 并发布 GitHub Release；手动触发默认只构建并上传 Actions artifacts（`publish_release=true` 才发布 Release），两个平台都构建成功后才允许发布。正式签名使用持久密钥（`SIGNING_KEYSTORE_BASE64` 等四个 Secrets 注入），证书 SHA-256：`03:3C:57:9F:09:22:DC:C9:96:3F:76:DF:6F:1B:F1:86:DB:B7:33:23:5F:FA:D7:B6:2B:1A:00:8E:AF:F3:DD:99`。
 > - `Debug Build & Test`（`.github/workflows/debug-build.yml`）：手动测试包构建（`debug` / `release`，`lite` / `apple-music` / `all`），只上传 Actions artifact。
-> - `Build Windows (portable zip)`（`.github/workflows/build-windows.yml`）：手动 Windows 便携版构建。
+> - `Build Windows (MSI)`（`.github/workflows/build-windows.yml`）：手动 Windows x64 MSI 安装包构建。
 > - `Stability Checks`（`.github/workflows/stability-checks.yml`）：推送 / PR / 手动运行的 PowerShell、Flutter 与 JVM 回归测试。
 >
-> 所有工作流的 Rust 库均通过 `.github/actions/prebuilt-kernel` 直接下载上游内核 [`JunRutey/kugou-api-core`](https://github.com/JunRutey/kugou-api-core/releases) 最新 Release 的预编译产物并校验 SHA-256（可用 `kernel_version` 输入指定 tag），不再在每个构建工作流里安装 Rust 工具链或交叉编译；仓库内 `jniLibs` 也同步入库对应版本的预编译 `.so` 供本地使用。
+> 所有工作流的 Rust 库均通过 `.github/actions/prebuilt-kernel` 直接下载上游内核 [`JunRutey/kugou-api-core`](https://github.com/JunRutey/kugou-api-core/releases) 最新 Release 的预编译产物（仅 Android `arm64-v8a` 与 Windows `x86_64`）并校验 SHA-256（可用 `kernel_version` 输入指定 tag），不再在每个构建工作流里安装 Rust 工具链或交叉编译；仓库内 `jniLibs` 也只保留 `arm64-v8a` 的预编译 `.so`。
 
 <div align="center">
 <img src="assets/images/app_icon.webp" width="128" alt="MD3Music 应用图标" />
@@ -85,7 +85,7 @@ MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌
 - **个性化** — MD3E/AM 双风格、配色算法与主题色/动态取色、深色模式、自定义壁纸与字体；Android 提供四套桌面图标（含 Android 13+ 主题图标单色层），全局文字及两种播放页歌词颜色可独立设置
 - **界面布局** — 液态玻璃 UI（Beta）及标准/极致/自定义外观，支持双栏开关、悬浮迷你播放器、主页 Tab 管理与侧边栏宽度调节；手机横屏使用紧凑导航栏，宽度可按平台在默认值附近调整
 - **设置管理** — 设置项搜索、Android 分组震动反馈、Flyme 状态栏歌词字号调节、一键还原默认设置并保留登录状态
-- **Windows 桌面** — 便携版、系统托盘、SMTC 系统媒体控制、桌面歌词、单实例启动、全屏/沉浸式播放页，以及版本检查与便携版更新；提供增量构建的极速便携包入口
+- **Windows 桌面** — MSI 安装包（当前用户安装，无需管理员权限）、系统托盘、SMTC 系统媒体控制、桌面歌词、单实例启动、全屏/沉浸式播放页，以及基于 MSI 的应用内版本更新
 - **车机模式** — 自适应播放面板、左右停靠与底部 dock 避让；支持小米 CarWith / Jovi InCar 歌词显示及跟随车机深浅色
 - **电视端** — 遥控器焦点导航、播放/歌词/评论交互及播放队列操作
 - **AI 代理** — 内置 [MCP 接入](MCP_GUIDE.md)，支持搜索、播放控制与歌词查询，提供只读模式及写操作确认；默认关闭，支持 HTTP / stdio 桥接
@@ -117,21 +117,17 @@ MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌
 - **嵌入式 Rust 服务器** — App 启动时通过 `libkugou_server.so`（JNI/MethodChannel）启动本地 tiny\_http 服务器（`127.0.0.1`），所有酷狗 API 请求在本地处理
 - **高性能低资源** — Rust 实现取代旧 Node.js 方案，内存占用更低，启动更快
 - **无需外部服务器** — 用户无需自行搭建 API 服务器
-- **多架构支持** — 当前本地打包覆盖 armeabi-v7a、arm64-v8a 与 x86\_64；TV 正式包提供 arm64-v8a / armeabi-v7a，x86 仅保留历史原生库，不在常规发布范围内
+- **目标平台收敛** — Android 仅构建与打包 `arm64-v8a`（原生库、C++ USB 驱动与预编译内核统一过滤），Windows 仅构建 x64 MSI；已移除 `armeabi-v7a` / `x86` / `x86_64` 预编译原生库和便携 zip 打包路径
 - **本地投屏支持** — 内置局域网 HTTP 服务器（支持 Range 请求），本地音乐也能投屏到 DLNA 设备
 
 ***
 
 ## 🔄 CI/CD
 
-项目配置了 GitHub Actions，推送 `v*` 标签会自动构建并创建 GitHub Release。当前正式发布包含 **4 个 APK、1 个 Windows 便携版 ZIP**，另附仅供开发者还原崩溃堆栈的 symbols 符号包：
+项目配置了 GitHub Actions，推送 `v*` 标签会自动构建并创建 GitHub Release。正式发布只包含 **1 个 Android APK、1 个 Windows MSI**（混淆符号表只上传 Actions artifacts，不进 Release）：
 
-- `MD3Music-<版本>-standard-arm64-v8a.apk`：Android 标准版（64 位）
-- `MD3Music-<版本>-apple-music-arm64-v8a.apk`：Vivo 原子随身听兼容版（64 位）
-- `MD3Music-<版本>-tv-arm64-v8a.apk`：Android TV（64 位）
-- `MD3Music-<版本>-tv-armeabi-v7a.apk`：Android TV（32 位）
-- `md3music-windows-<版本>.zip`：Windows 便携版
-- `MD3Music-<版本>-symbols.zip`：对应 APK 的 Flutter 混淆符号表，普通用户无需下载
+- `MD3Music-<版本>-arm64-v8a-release.apk`：Android 标准版（仅 `arm64-v8a`，Impeller）
+- `md3music-windows-<版本>.msi`：Windows x64 安装包（安装到 `%LOCALAPPDATA%\Programs\MD3Music`）
 
 截至本次更新，[最新 Release](https://github.com/zzyoxml/md3Music/releases/latest) 为 **v6.4.1**，可下载上述安装包；后续版本以 Release 页面为准。各版本详细变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -252,13 +248,13 @@ flutter run
 powershell -ExecutionPolicy Bypass -File .\scripts\tasks\android.ps1
 ```
 
-该脚本默认构建标准版（内部 flavor `lite`，arm64-v8a、armeabi-v7a、x86_64）及随身听兼容版（arm64-v8a），共 4 个本地 APK，输出到 `build\app\outputs\flutter-apk\`；默认不构建 3D 封面和端侧分离版本。
+该脚本只支持 `arm64-v8a`（`-Abi` 仅接受 `arm64-v8a`），默认构建标准版（内部 flavor `lite`）及随身听兼容版两个 arm64 APK，输出到 `build\app\outputs\flutter-apk\`；默认不构建 3D 封面和端侧分离版本。
 
-正式发布 CI 固定提供 4 个 Android APK（标准版、随身听兼容版、TV 版 64/32 位）和 1 个 Windows ZIP，共 5 个下载文件，文件名保持本页「下载」列表中的格式。请前往 [GitHub Releases](https://github.com/zzyoxml/md3Music/releases/latest) 获取正式发布版本。
+正式发布 CI 固定提供 1 个标准 Android arm64-v8a APK 和 1 个 Windows x64 MSI。请前往 [GitHub Releases](https://github.com/zzyoxml/md3Music/releases/latest) 获取正式发布版本。
 
 > 标准版使用内部 flavor `lite`，发布文件名仍为 `MD3Music-<版本>-standard-arm64-v8a.apk`。全功能 flavor `full` 仅保留手动构建能力，不进入 CI 默认构建和正式发布产物。
 
-> 公开仓库仅包含 `scripts/tasks/android.ps1`、`scripts/tasks/windows.ps1`、`scripts/tools/mcp_stdio_bridge.py` 三个脚本文件；构建 Windows 便携版请使用 `scripts/tasks/windows.ps1`，而不是上游仓库的 `scripts/md3.ps1`。
+> 公开仓库仅包含 `scripts/tasks/android.ps1`、`scripts/tasks/windows.ps1`、`scripts/tools/mcp_stdio_bridge.py` 三个脚本文件；构建 Windows MSI 请使用 `scripts/tasks/windows.ps1`，而不是上游仓库的 `scripts/md3.ps1`。
 
 ***
 
@@ -414,15 +410,13 @@ cargo run --release -- --port 0 --data-dir ./data   # 独立 HTTP 服务
 
 **Q: 有没有 Windows 版本？**
 
-A: 有。可以直接从 [GitHub Releases](https://github.com/zzyoxml/md3Music/releases/latest) 下载 Windows 便携版 ZIP；也可以从公开源码自行构建。前置要求：
+A: 有。可以直接从 [GitHub Releases](https://github.com/zzyoxml/md3Music/releases/latest) 下载 Windows x64 MSI 安装包；也可以从公开源码自行构建。前置要求：
 
-- **运行：Windows 10 1703（build 15063）或更高版本，x64**。更老的系统（如 Win10 1607 / LTSB 2016）缺少应用依赖的系统 API（`api-ms-win-core-console-l1-2-0.dll` 等），会提示「无法启动此程序，因为计算机中丢失 …」；便携版根目录启动器会提前拦截并给出明确提示。
+- **运行：Windows 10（64 位）或 Windows 11，x64**。安装包按当前用户安装到 `%LOCALAPPDATA%\Programs\MD3Music`，无需管理员权限，并创建开始菜单快捷方式。
 - 构建：Windows 10/11 x64 + Flutter（stable）+ Rust（stable，cargo ≥ 1.85）
 - Visual Studio Build Tools 2022：勾选「使用 C++ 的桌面开发」工作负载，并额外勾选 C++ ATL 组件（`flutter_secure_storage_windows` 需要 `atlstr.h`）
+- WiX Toolset 3.x（GitHub Actions `windows-2022` 已预装 3.14，本地打包脚本会自动定位 `candle.exe` / `light.exe`）
 - 构建期间可访问 NuGet（`permission_handler_windows` 需要下载相关构建依赖）
-
-> 便携版启动器会自动为 `App\md3Music.exe` 开启崩溃转储（WER LocalDumps，当前用户级，无需管理员权限），
-> 转储落在 `%LOCALAPPDATA%\MD3Music\crash-dumps`。若程序崩溃，请把该目录下的 `.dmp` 附到 issue 里。
 
 公开仓库不含 `scripts/md3.ps1`，请从仓库根目录直接运行独立脚本：
 
@@ -430,9 +424,7 @@ A: 有。可以直接从 [GitHub Releases](https://github.com/zzyoxml/md3Music/r
 powershell -ExecutionPolicy Bypass -File .\scripts\tasks\windows.ps1
 ```
 
-脚本会构建 Rust 桌面版 `kugou_server.dll`、Flutter Windows 应用并打包 VC++ 运行库，产物为 `build\windows\md3music-windows-<版本>.zip`。解压后运行 `md3music.exe` 即可。Android 专属功能（如 USB 独占输出、主屏小组件）在 Windows 上不可用，属预期。默认产物不含 3D 封面（`kDepthCoverAvailable` 为 false）；需要时加 `-With3D`，脚本会按固定版本下载 ONNX Runtime 运行时并把深度模型一起打进包里。
-
-私有开发仓还提供 `scripts/md3.ps1 windows-fast`（等价于 `scripts/tasks/windows_fast.ps1`）：复用 Flutter/CMake 增量缓存、按需构建 Rust，输出到 `build\windows-fast`，用于本地快速验证，不替代正式发布包。
+脚本会构建 Rust 桌面版 `kugou_server.dll`、Flutter Windows 应用并打包 VC++ 运行库，产物为 `build\windows\md3music-windows-<版本>.msi`。直接运行 MSI 安装后在开始菜单打开 `MD3Music` 即可。Android 专属功能（如 USB 独占输出、主屏小组件）在 Windows 上不可用，属预期。默认产物不含 3D 封面（`kDepthCoverAvailable` 为 false）；需要时加 `-With3D`，脚本会按固定版本下载 ONNX Runtime 运行时并把深度模型一起打进包里。
 
 **Q: 下一曲频繁切歌提示只能看MV，或者播放只有1min内有声音**
 A: 登录过期或者没有签到成功会员

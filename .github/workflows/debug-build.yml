@@ -1,6 +1,6 @@
 name: Debug Build & Test
 
-# 手动测试构建（合并了原 ci.yml 的手动测试包用途；不再在 CI 里交叉编译 Rust）。
+# 手动 Android arm64-v8a 测试构建（不在 CI 里交叉编译 Rust）。
 # - build_type=debug：保留调试符号供 logcat / ADB 测试。
 # - build_type=release：开混淆并上传符号表，仅上传 artifact（不创建 GitHub Release）。
 # - Rust 内核来自上游 kugou-api-core Release 的预编译 .so（默认最新发行版，可指定 tag）。
@@ -146,7 +146,6 @@ jobs:
             echo "==> flutter build attempt ${attempt}/3"
             if flutter build apk --${BUILD_TYPE} --flavor lite --split-per-abi \
               --target-platform android-arm64 \
-              --android-project-arg=md3EnableImpeller=true \
               --android-project-arg=md3ApplicationId=${APPLICATION_ID} \
               "${obfuscate_args[@]}"; then
               ok=1

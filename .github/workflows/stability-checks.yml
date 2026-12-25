@@ -134,6 +134,13 @@ jobs:
           flutter test --reporter expanded --concurrency=1
           test/services/kugou_api/playback_url_deadline_test.dart
 
+      - name: Run release and update client regressions
+        run: >-
+          flutter test --reporter expanded --concurrency=1
+          test/modules/update/github_release_client_test.dart
+          test/modules/update/windows_update_service_test.dart
+          test/modules/update/windows_update_dialog_test.dart
+
       - name: Run lyric lookup and parsing regressions
         run: >-
           flutter test --reporter expanded --concurrency=1

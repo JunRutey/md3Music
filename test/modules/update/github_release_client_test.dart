@@ -1,6 +1,48 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/modules/update/github_release_client.dart';
 import 'package:md3music/modules/update/release_info.dart';
+
+class _ReleaseJsonAdapter implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    return ResponseBody.fromString(
+      jsonEncode({
+        'tag_name': 'v6.6.8',
+        'html_url': 'https://github.com/zzyoxml/md3Music/releases/tag/v6.6.8',
+        'body': 'notes',
+        'assets': [
+          {
+            'name': 'md3music-windows-6.6.8.zip',
+            'browser_download_url':
+                'https://github.com/zzyoxml/md3Music/releases/download/v6.6.8/md3music-windows-6.6.8.zip',
+          },
+          {
+            'name': 'md3music-windows-6.6.8.msi',
+            'size': 123456,
+            'digest': 'sha256:abcd',
+            'browser_download_url':
+                'https://github.com/zzyoxml/md3Music/releases/download/v6.6.8/md3music-windows-6.6.8.msi',
+          },
+        ],
+      }),
+      200,
+      headers: const {
+        'content-type': 'application/json; charset=utf-8',
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 void main() {
   test('仓库地址为唯一来源常量', () {
@@ -69,5 +111,20 @@ void main() {
       );
       expect(info.version, '5.6.5');
     });
+  });
+
+  test('Windows 更新只匹配同名 MSI 资产，忽略历史 zip', () async {
+    final dio = Dio()..httpClientAdapter = _ReleaseJsonAdapter();
+    addTearDown(dio.close);
+    final info = await GithubReleaseClient(dio: dio).fetchLatestDetails();
+    expect(info, isNotNull);
+    expect(info!.version, '6.6.8');
+    expect(
+      info.windowsMsiUrl,
+      'https://github.com/zzyoxml/md3Music/releases/download/v6.6.8/'
+          'md3music-windows-6.6.8.msi',
+    );
+    expect(info.windowsMsiSize, 123456);
+    expect(info.windowsMsiDigest, 'sha256:abcd');
   });
 }

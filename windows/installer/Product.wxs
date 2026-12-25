@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows x64 per-user MSI 定义（WiX Toolset 3.14）。
+  安装到 %LOCALAPPDATA%\Programs\MD3Music，避免每机器安装的 UAC 弹窗，
+  使应用内更新器可以直接以当前用户身份调用 msiexec。
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+      Id="*"
+      Name="MD3Music"
+      Language="1033"
+      Version="$(var.Version)"
+      Manufacturer="MD3Music"
+      UpgradeCode="9A7F3D21-5B4E-4C8A-9F1D-6E2B8C0D4F31"
+      Scope="perUser">
+    <Package
+        InstallerVersion="500"
+        Compressed="yes"
+        InstallScope="perUser"
+        Platform="x64" />
+
+    <MajorUpgrade
+        Schedule="afterInstallInitialize"
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of MD3Music is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="MD3LocalProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="MD3Music" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="MD3StartMenuFolder" Name="MD3Music" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="MD3StartMenuFolder">
+      <Component Id="StartMenuShortcutComponent" Guid="B3E1C7A2-4D6F-4E9B-A1C5-8D0F2B7E4C69">
+        <Shortcut
+            Id="StartMenuShortcut"
+            Name="MD3Music"
+            Description="MD3Music"
+            Target="[INSTALLFOLDER]md3Music.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon" />
+        <RemoveFolder Id="RemoveMD3StartMenuFolder" On="uninstall" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\MD3Music"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="MD3Music" Level="1">
+      <ComponentGroupRef Id="ReleaseComponents" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+    </Feature>
+  </Product>
+</Wix>

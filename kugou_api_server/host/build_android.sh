@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 #
-# 一键交叉编译 libkugou_server.so（4 个 Android ABI）并覆盖 jniLibs
+# 交叉编译 Android arm64-v8a 的 libkugou_server.so 并覆盖 jniLibs。
 #
 # 前置要求：
-#   1. rustup 已安装 android target（未装时本脚本会自动安装）：
-#        rustup target add aarch64-linux-android armv7-linux-androideabi \
-#                         i686-linux-android x86_64-linux-android
+#   1. rustup 已安装 aarch64-linux-android target（未装时本脚本会自动安装）
 #   2. Android NDK（ndkVersion 见 android/app/build.gradle.kts，本项目为 28.2.13676358）
 #
 # NDK 查找顺序：
@@ -14,10 +12,10 @@
 #   ~/Android/Sdk/ndk/<version>（取存在的最高版本）
 #
 # 产物复制目标（默认，可用 --out 覆盖）：
-#   <repo>/android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86,x86_64}/libkugou_server.so
+#   <repo>/android/app/src/main/jniLibs/arm64-v8a/libkugou_server.so
 #
 # 用法：
-#   ./build_android.sh              # 编译 4 ABI 并覆盖 jniLibs
+#   ./build_android.sh              # 编译 arm64-v8a 并覆盖 jniLibs
 #   ./build_android.sh --no-copy    # 只编译不复制
 #   ./build_android.sh --out /path/to/jniLibs
 #   ./build_android.sh --host       # 额外编译主机 release（验证编译/测试用）
@@ -33,11 +31,19 @@ DO_COPY=1
 DO_HOST=0
 BUILD_TYPE="release"
 
-for arg in "$@"; do
+while [ "$#" -gt 0 ]; do
+  arg="$1"
   case "$arg" in
     --no-copy) DO_COPY=0 ;;
     --host)    DO_HOST=1 ;;
-    --out)     echo "错误：--out 需要跟一个路径参数（如 --out /path/to/jniLibs）" >&2; exit 1 ;;
+    --out)
+      if [ "$#" -lt 2 ]; then
+        echo "错误：--out 需要跟一个路径参数（如 --out /path/to/jniLibs）" >&2
+        exit 1
+      fi
+      OUT_DIR="$2"
+      shift
+      ;;
     --out=*)   OUT_DIR="${arg#--out=}" ;;
     --debug)   BUILD_TYPE="debug" ;;
     -h|--help)
@@ -48,6 +54,7 @@ for arg in "$@"; do
       echo "用法：./build_android.sh [--no-copy] [--host] [--debug] [--out=<jniLibs目录>]" >&2
       exit 1 ;;
   esac
+  shift
 done
 
 # ---------- 1. 定位 NDK ----------
@@ -73,43 +80,26 @@ fi
 
 echo "使用 NDK：$NDK"
 
-# ---------- 2. 确认 rustup / android target ----------
+# ---------- 2. 确认 rustup / arm64 target ----------
+TARGET="aarch64-linux-android"
 if command -v rustup >/dev/null 2>&1; then
-  for t in aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android; do
-    if ! rustup target list --installed | grep -qx "$t"; then
-      echo "安装 rustup target：$t"
-      rustup target add "$t"
-    fi
-  done
+  if ! rustup target list --installed | grep -qx "$TARGET"; then
+    echo "安装 rustup target：$TARGET"
+    rustup target add "$TARGET"
+  fi
 else
-  echo "提示：未检测到 rustup，跳过 target 自动安装（请自行确认 4 个 android target 已安装）"
+  echo "提示：未检测到 rustup，跳过 target 自动安装（请确认 $TARGET 已安装）"
 fi
 
-# ---------- 3. 构建 ----------
-# 各 target 对应的 clang 包装脚本（NDK 只提供带 API 级别的名字）
-# CC/AR 用 <target 全小写>（cc-rs 读取 CC_<target>，target 里 - 转 _）
-# cargo 的 linker 变量必须全大写，否则会被静默忽略
-build() {
-  local target="$1"
-  local clang="$2"
-  # aarch64-linux-android -> CC_aarch64_linux_android / CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
-  local ccvar="CC_${target//-/_}"
-  local arvar="AR_${target//-/_}"
-  local lc="${target//-/_}"          # 小写形式 aarch64_linux_android
-  local linker="CARGO_TARGET_${lc^^}_LINKER"   # ^^ 转大写
-  local release_flag=""
-  [ "$BUILD_TYPE" = "release" ] && release_flag="--release"
-  echo "==> 构建 $target ($BUILD_TYPE)"
-  env "$ccvar"="$BIN/$clang" \
-      "$arvar"="$BIN/llvm-ar" \
-      "$linker"="$BIN/$clang" \
-      cargo build --target "$target" $release_flag
-}
-
-build aarch64-linux-android    aarch64-linux-android21-clang
-build armv7-linux-androideabi  armv7a-linux-androideabi21-clang
-build i686-linux-android       i686-linux-android21-clang
-build x86_64-linux-android     x86_64-linux-android21-clang
+# ---------- 3. 构建 arm64-v8a ----------
+CLANG="aarch64-linux-android21-clang"
+RELEASE_FLAG=""
+[ "$BUILD_TYPE" = "release" ] && RELEASE_FLAG="--release"
+echo "==> 构建 $TARGET ($BUILD_TYPE，仅 arm64-v8a)"
+env "CC_aarch64_linux_android=$BIN/$CLANG" \
+    "AR_aarch64_linux_android=$BIN/llvm-ar" \
+    "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/$CLANG" \
+    cargo build --target "$TARGET" $RELEASE_FLAG
 
 if [ "$DO_HOST" = "1" ]; then
   echo "==> 构建主机 release（编译/测试验证）"
@@ -118,23 +108,13 @@ fi
 
 # ---------- 4. 复制到 jniLibs ----------
 if [ "$DO_COPY" = "1" ]; then
-  declare -A TARGET_TO_ABI=(
-    [aarch64-linux-android]=arm64-v8a
-    [armv7-linux-androideabi]=armeabi-v7a
-    [i686-linux-android]=x86
-    [x86_64-linux-android]=x86_64
-  )
-  echo "==> 复制到 $OUT_DIR"
-  for t in aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android; do
-    abi="${TARGET_TO_ABI[$t]}"
-    src="target/$t/$BUILD_TYPE/libkugou_server.so"
-    mkdir -p "$OUT_DIR/$abi"
-    cp "$src" "$OUT_DIR/$abi/libkugou_server.so"
-    echo "    $abi: $(stat -c%s "$src") bytes"
-  done
-  echo
-  echo "完成。jniLibs 已更新，可直接 flutter build apk --release --split-per-abi"
+  DEST="$OUT_DIR/arm64-v8a/libkugou_server.so"
+  SRC="target/$TARGET/$BUILD_TYPE/libkugou_server.so"
+  echo "==> 复制到 $DEST"
+  mkdir -p "$(dirname "$DEST")"
+  cp "$SRC" "$DEST"
+  echo "    arm64-v8a: $(stat -c%s "$SRC") bytes"
+  echo "完成。jniLibs 已更新，可直接 flutter build apk --release --target-platform android-arm64"
 else
-  echo
-  echo "完成（--no-copy）。产物位于 target/<target>/$BUILD_TYPE/libkugou_server.so"
+  echo "完成（--no-copy）。产物位于 target/$TARGET/$BUILD_TYPE/libkugou_server.so"
 fi

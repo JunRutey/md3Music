@@ -22,7 +22,7 @@ Documents/
 
 ```bash
 cargo build --release          # 桌面 DLL（Windows 用 build_desktop.ps1）
-./build_android.sh             # Android 四个 ABI → android/app/src/main/jniLibs
+./build_android.sh             # Android arm64-v8a → android/app/src/main/jniLibs/arm64-v8a
 ```
 
 协议/API 的修改请到 `kugou-api-core` 仓库进行，详见其 README。

@@ -5,7 +5,7 @@
 #
 # 用法（在 third_party/just_audio/android/src/main/jni 下）：
 #   $env:ANDROID_NDK_HOME = "D:\Android\Sdk\ndk\28.2.13676358"
-#   & "$env:ANDROID_NDK_HOME\ndk-build.cmd" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk APP_ABI="arm64-v8a armeabi-v7a"
+#   & "$env:ANDROID_NDK_HOME\ndk-build.cmd" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk APP_ABI="arm64-v8a"
 
 LOCAL_PATH := $(call my-dir)
 

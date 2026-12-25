@@ -34,7 +34,7 @@ class _Installer extends WindowsUpdateService {
   Future<File> download(ReleaseInfo release, {
     required void Function(int, int) onProgress,
     CancelToken? cancelToken,
-  }) async => File('update.zip');
+  }) async => File('update.msi');
 
   @override
   Future<void> installAndExit(File archive, {required String expectedVersion}) {
@@ -120,7 +120,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('立即更新'));
       await tester.pump();
-      expect(find.textContaining('正在解压并校验更新包'), findsOneWidget);
+      expect(find.textContaining('正在校验 MSI 更新包'), findsOneWidget);
       expect(exits, 0);
       expect(installer.version, '6.1.0');
       if (failed) {
