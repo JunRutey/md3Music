@@ -869,7 +869,13 @@ void main() {
       expect(parsedThird.frame('TRCK'), isNull);
       expect(parsedThird.audio, audio);
       // 旧标题、旧歌词、旧封面字节都不应残留。
-      expect(_indexOfBytes(third, ascii.encode('晴天')), -1);
+      // 文本帧统一写成 UTF-16LE（带 BOM），因此按 UTF-16LE 与 UTF-8 两种
+      // 编码检查旧标题是否残留，避免用 ascii.encode 编码中文触发参数错误。
+      final oldTitleUtf16Le = <int>[
+        for (final unit in '晴天'.codeUnits) ...[unit & 0xFF, (unit >> 8) & 0xFF],
+      ];
+      expect(_indexOfBytes(third, oldTitleUtf16Le), -1);
+      expect(_indexOfBytes(third, utf8.encode('晴天')), -1);
       expect(_indexOfBytes(third, cover), -1);
     });
 

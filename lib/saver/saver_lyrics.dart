@@ -35,7 +35,7 @@ class SaverLyricsController extends ChangeNotifier {
   static const String canceledMessage = '歌词加载已中断，请重试';
 
   /// 确认歌曲没有收录歌词时的空态说明。
-  static const String notFoundReason = '这首歌暂时没有收录歌词';
+  static const String notFoundReason = '这首歌暂未收录歌词';
 
   /// 歌词文本为空（或只有空白行）时的空态说明。
   static const String blankReason = '歌词内容为空';
@@ -69,7 +69,7 @@ class SaverLyricsController extends ChangeNotifier {
   /// 错误态的用户可见文案；非错误态为 null。
   String? get error => _error;
 
-  /// 空态（[SaverLyricsStatus.empty]）的补充说明，例如「这首歌暂时没有收录歌词」。
+  /// 空态（[SaverLyricsStatus.empty]）的补充说明，例如「这首歌暂未收录歌词」。
   String? get emptyReason => _emptyReason;
 
   /// 当前歌词是否含任意翻译副行。

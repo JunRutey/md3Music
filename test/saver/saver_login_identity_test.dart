@@ -94,6 +94,9 @@ Future<void> _pumpLoginPage(
     MaterialApp(home: SaverLoginPage(auth: auth, identity: identity)),
   );
   await tester.pump();
+  // KugouApiClient 的本地存储初始化经由平台通道完成，需要让测试时钟前进
+  // 一小步（远小于倒计时 1s / 扫码轮询 2s）才能让后续请求真正发出。
+  await tester.pump(const Duration(milliseconds: 50));
 }
 
 /// 卸载页面以取消倒计时 / 轮询 Timer，避免 testWidgets 报 pending timer。
@@ -102,10 +105,15 @@ Future<void> _disposeLoginPage(WidgetTester tester) async {
   await tester.pump();
 }
 
-/// 连续 pump 若干帧以排干 Dio / 存储替身的微任务链。
+/// 连续 pump 若干帧并小幅推进测试时钟，以排干 Dio / 存储替身的异步链。
+///
+/// 只调用不带时长的 `pump()` 时假时钟不前进，KugouApiClient 的初始化与
+/// Dio 拦截器链路不会继续推进，请求甚至不会到达假适配器。这里每次前进
+/// 25ms、共 12 次（合计 300ms），既足够让请求/响应完成，又不会触发
+/// 1s 的验证码倒计时或 2s 的扫码轮询定时器。
 Future<void> _flushPumps(WidgetTester tester) async {
-  for (var i = 0; i < 6; i++) {
-    await tester.pump();
+  for (var i = 0; i < 12; i++) {
+    await tester.pump(const Duration(milliseconds: 25));
   }
 }
 

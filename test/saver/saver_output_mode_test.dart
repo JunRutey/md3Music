@@ -460,6 +460,9 @@ void main() {
     expect(backend.nativeUsbEnabled, isTrue);
     expect(backend.coordinatorEnabled, isTrue);
     expect(controller.enabled, isTrue);
+    // 成功开启时 setEnabled 已消费过一次（空）回退提示；后续断言只统计
+    // 本次拔线事件额外消费的次数。
+    backend.consumeNoticeCalls = 0;
 
     int notifications = 0;
     int callbackCount = 0;
@@ -501,6 +504,8 @@ void main() {
     await controller.init();
     expect(await controller.setEnabled(true), isTrue);
     expect(backend.nativeUsbEnabled, isTrue);
+    // 同上：开启成功时已消费过一次（空）提示，这里清零后统计自动关闭路径。
+    backend.consumeNoticeCalls = 0;
 
     int callbackCount = 0;
     String? errorInCallback;
