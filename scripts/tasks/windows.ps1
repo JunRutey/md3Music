@@ -538,6 +538,23 @@ function Write-ReleaseWxs([string]$SourceDir, [string]$OutWxs, [string]$WixNames
             $writer.WriteAttributeString('Source', $file.FullName)
             $writer.WriteAttributeString('KeyPath', 'yes')
             $writer.WriteEndElement()
+            # 主程序快捷方式直接挂在 md3Music.exe 组件内（KeyPath 为 exe 文件），
+            # 使用 [#FileId] 广告快捷方式，避免独立快捷方式组件触发 ICE38/43/57。
+            if ($rel -eq 'md3Music.exe') {
+                $writer.WriteStartElement('Shortcut', $WixNamespace)
+                $writer.WriteAttributeString('Id', 'StartMenuShortcut')
+                $writer.WriteAttributeString('Name', 'MD3Music')
+                $writer.WriteAttributeString('Description', 'MD3Music')
+                $writer.WriteAttributeString('Target', "[#$filId]")
+                $writer.WriteAttributeString('WorkingDirectory', 'INSTALLFOLDER')
+                $writer.WriteAttributeString('Icon', 'AppIcon')
+                $writer.WriteEndElement()
+                $writer.WriteStartElement('RemoveFolder', $WixNamespace)
+                $writer.WriteAttributeString('Id', 'RemoveMD3StartMenuFolder')
+                $writer.WriteAttributeString('Directory', 'MD3StartMenuFolder')
+                $writer.WriteAttributeString('On', 'uninstall')
+                $writer.WriteEndElement()
+            }
             $writer.WriteEndElement()
         }
         $subdirs = @(Get-ChildItem -LiteralPath $DirPath -Directory | Sort-Object Name)

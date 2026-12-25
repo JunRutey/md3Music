@@ -36,29 +36,8 @@
       </Directory>
     </Directory>
 
-    <DirectoryRef Id="MD3StartMenuFolder">
-      <Component Id="StartMenuShortcutComponent" Guid="B3E1C7A2-4D6F-4E9B-A1C5-8D0F2B7E4C69">
-        <Shortcut
-            Id="StartMenuShortcut"
-            Name="MD3Music"
-            Description="MD3Music"
-            Target="[INSTALLFOLDER]md3Music.exe"
-            WorkingDirectory="INSTALLFOLDER"
-            Icon="AppIcon" />
-        <RemoveFolder Id="RemoveMD3StartMenuFolder" On="uninstall" />
-        <RegistryValue
-            Root="HKLM"
-            Key="Software\MD3Music"
-            Name="StartMenuShortcut"
-            Type="integer"
-            Value="1"
-            KeyPath="yes" />
-      </Component>
-    </DirectoryRef>
-
     <Feature Id="MainFeature" Title="MD3Music" Level="1">
       <ComponentGroupRef Id="ReleaseComponents" />
-      <ComponentRef Id="StartMenuShortcutComponent" />
     </Feature>
   </Product>
 </Wix>

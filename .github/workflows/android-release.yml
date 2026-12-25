@@ -333,10 +333,9 @@ jobs:
           retention-days: 30
 
   publish-release:
-    name: Publish GitHub Release (APK + MSI)
+    name: Assemble release assets and publish GitHub Release
     runs-on: ubuntu-latest
     needs: [build-android, build-windows]
-    if: github.event_name == 'push' || inputs.publish_release
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -403,6 +402,7 @@ jobs:
           } > release-body.md
 
       - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.build-android.outputs.tag }}
