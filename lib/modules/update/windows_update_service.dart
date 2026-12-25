@@ -310,8 +310,10 @@ try {
     Start-Sleep -Milliseconds 200
   }
   Write-UpdateLog '旧进程已退出，调用 msiexec 安装 per-machine x64 MSI'
-  & msiexec.exe /i $InstallerPath /passive REBOOT=ReallySuppress /L*v $MsiLogPath | Out-Null
-  $MsiExitCode = $LASTEXITCODE
+  # msiexec 是 GUI 子系统程序，必须用 Start-Process -Wait 阻塞等待真实安装结束。
+  $MsiArgs = '/i "' + $InstallerPath + '" /passive REBOOT=ReallySuppress /L*v "' + $MsiLogPath + '"'
+  $MsiProc = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') -ArgumentList $MsiArgs -Wait -PassThru
+  $MsiExitCode = $MsiProc.ExitCode
   Write-UpdateLog "msiexec 退出码：$MsiExitCode"
   if ($MsiExitCode -ne 0 -and $MsiExitCode -ne 3010) {
     throw "MSI 安装失败（退出码 $MsiExitCode，安装事务已由 Windows Installer 回滚）。日志：$MsiLogPath"

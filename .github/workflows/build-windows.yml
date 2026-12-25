@@ -80,23 +80,32 @@ jobs:
         run: |
           ./scripts/tasks/windows.ps1 -PackageOnly -NoPause -OutDir build/msi
 
-      - name: Verify MSI payload via administrative install
+      - name: Verify MSI via silent install, layout check and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $msis = @(Get-ChildItem build/msi/*.msi)
           if ($msis.Count -ne 1) { throw "预期恰好 1 个 MSI，实际 $($msis.Count) 个" }
-          $msi = $msis[0]
-          $verifyDir = Join-Path $PWD 'build/msi-verify'
-          & msiexec.exe /a $msi.FullName /qn "TARGETDIR=$verifyDir"
-          if ($LASTEXITCODE -ne 0) { throw "MSI 管理安装校验失败，退出码 $LASTEXITCODE" }
-          foreach ($name in @('md3Music.exe', 'flutter_windows.dll', 'kugou_server.dll', 'vcruntime140.dll')) {
-            if (-not (Get-ChildItem -LiteralPath $verifyDir -Recurse -Filter $name -File)) {
-              throw "MSI 解包后缺少 $name"
+          $msi = $msis[0].FullName
+          $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
+          $installLog = Join-Path $env:TEMP 'md3-msi-install.log'
+          $installArgs = "/i `"$msi`" /qn REBOOT=ReallySuppress /L*v `"$installLog`""
+          $proc = Start-Process $msiexec -ArgumentList $installArgs -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { Get-Content $installLog -Tail 60; throw "MSI 静默安装失败，退出码 $($proc.ExitCode)" }
+          $installDir = Join-Path $env:ProgramFiles 'MD3Music'
+          foreach ($rel in @('md3Music.exe', 'flutter_windows.dll', 'kugou_server.dll', 'vcruntime140.dll', 'data\flutter_assets')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installDir $rel))) {
+              throw "MSI 安装后缺少 $rel"
             }
           }
-          Write-Host "MSI 校验通过：$($msi.Name) ($([math]::Round($msi.Length / 1MB, 1)) MB)"
-          Remove-Item -LiteralPath $verifyDir -Recurse -Force
+          $shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\MD3Music\MD3Music.lnk'
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw "缺少开始菜单快捷方式：$shortcut" }
+          $uninstallLog = Join-Path $env:TEMP 'md3-msi-uninstall.log'
+          $uninstallArgs = "/x `"$msi`" /qn REBOOT=ReallySuppress /L*v `"$uninstallLog`""
+          $uproc = Start-Process $msiexec -ArgumentList $uninstallArgs -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) { Get-Content $uninstallLog -Tail 60; throw "MSI 静默卸载失败，退出码 $($uproc.ExitCode)" }
+          if (Test-Path -LiteralPath (Join-Path $installDir 'md3Music.exe')) { throw '卸载后 md3Music.exe 仍存在' }
+          Write-Host "MSI 安装/文件与快捷方式/卸载全流程校验通过：$($msis[0].Name)"
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
