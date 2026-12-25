@@ -55,7 +55,7 @@
 - 新增保存器测试覆盖：登录身份选择与旧响应隔离、收藏搜索/歌手分组、歌词加载与解析、播放队列编辑/播放模式、账号统计与会员摘要、音频标签二进制写入与元数据聚合、媒体通知桥、USB 输出控制器。
 - 按仓库约定，构建、静态分析与测试全部在 GitHub Actions 远端 runner 执行，不在本机运行 Flutter/Dart/Gradle 构建。
 - 远端回归：提交 [`64c249d`](https://github.com/JunRutey/md3Music/commit/64c249d7adaa5433f980810e038ef0e4f3888a91) 的 Stability Checks [运行 `51821438864`](https://github.com/JunRutey/md3Music/actions/runs/51821438864) 全部通过（Flutter core regressions、Android JVM regressions、PowerShell scripts on Linux 均为 success）。
-- 安装包由 [Android Release 工作流](https://github.com/JunRutey/md3Music/actions/workflows/android-release.yml) 在远端构建并发布，构建提交、运行链接与 SHA-256 校验值随 GitHub Release 正文一并附上。
+- 正式发布：[Android Release 运行 `51822231489`](https://github.com/JunRutey/md3Music/actions/runs/51822231489)（提交 [`ab00f2d`](https://github.com/JunRutey/md3Music/commit/ab00f2d87d2b7a8789479de754529ab1ccf343bc)）的 Android 签名构建、Windows MSI 构建与发布三项任务全部 success，已发布 [GitHub Release v6.6.11](https://github.com/JunRutey/md3Music/releases/tag/v6.6.11)；SHA-256 校验值随 Release 正文附上。
 
 ## 已知边界
 
