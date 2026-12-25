@@ -54,7 +54,8 @@
 
 - 新增保存器测试覆盖：登录身份选择与旧响应隔离、收藏搜索/歌手分组、歌词加载与解析、播放队列编辑/播放模式、账号统计与会员摘要、音频标签二进制写入与元数据聚合、媒体通知桥、USB 输出控制器。
 - 按仓库约定，构建、静态分析与测试全部在 GitHub Actions 远端 runner 执行，不在本机运行 Flutter/Dart/Gradle 构建。
-- 远端 CI 运行结果与产物链接由后续验证补充。
+- 远端回归：提交 [`64c249d`](https://github.com/JunRutey/md3Music/commit/64c249d7adaa5433f980810e038ef0e4f3888a91) 的 Stability Checks [运行 `51821438864`](https://github.com/JunRutey/md3Music/actions/runs/51821438864) 全部通过（Flutter core regressions、Android JVM regressions、PowerShell scripts on Linux 均为 success）。
+- 安装包由 [Android Release 工作流](https://github.com/JunRutey/md3Music/actions/workflows/android-release.yml) 在远端构建并发布，构建提交、运行链接与 SHA-256 校验值随 GitHub Release 正文一并附上。
 
 ## 已知边界
 
@@ -66,4 +67,4 @@
 - `MD3Music-6.6.11-arm64-v8a-release.apk`：Android 正式签名发行包（arm64-v8a）。
 - `md3music-windows-6.6.11.msi`：Windows 10/11 x64 安装包。
 
-校验值、构建提交与运行链接由发布工作流自动附在本页末尾。
+以上两个资产由发布工作流同时构建成功后才会发布；任一平台失败不会生成 Release。
