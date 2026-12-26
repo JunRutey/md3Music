@@ -503,6 +503,7 @@ void main() {
         ) {
           onProgress(
             const KugouLyric(
+              content: '',
               decodedContent: _lrcText,
               translatedContent: _lrcTranslation,
             ),
@@ -536,6 +537,7 @@ void main() {
       finalResult.complete(
         const LyricLookupResult.found(
           KugouLyric(
+            content: '',
             decodedContent: '[00:01.00]被完整 KRC 替换的备选 LRC',
             decodedKrcContent: _krcText,
             translatedContent: _krcTranslation,
@@ -592,7 +594,7 @@ void main() {
         expect(notifications, 1, reason: '空白/占位/纯文本进度不通知也不改变状态');
       }
 
-      emitProgress(const KugouLyric(decodedContent: _lrcText));
+      emitProgress(const KugouLyric(content: '', decodedContent: _lrcText));
       expect(controller.status, SaverLyricsStatus.ready);
       expect(controller.lines, hasLength(3));
       expect(notifications, 2);
@@ -620,6 +622,7 @@ void main() {
       finalResult.complete(
         const LyricLookupResult.found(
           KugouLyric(
+            content: '',
             decodedKrcContent: _krcText,
             translatedContent: _krcTranslation,
           ),
@@ -660,7 +663,7 @@ void main() {
 
       final Future<void> oldLoad = controller.load(_song('old'));
       progress['old']!(
-        const KugouLyric(decodedContent: '[00:01.00]旧歌有效进度'),
+        const KugouLyric(content: '', decodedContent: '[00:01.00]旧歌有效进度'),
       );
       expect(controller.status, SaverLyricsStatus.ready);
       expect(controller.lines.single.text, '旧歌有效进度');
@@ -673,13 +676,15 @@ void main() {
       expect(notifications, 3);
 
       progress['old']!(
-        const KugouLyric(decodedContent: '[00:01.00]旧歌迟到进度'),
+        const KugouLyric(content: '', decodedContent: '[00:01.00]旧歌迟到进度'),
       );
       expect(controller.status, SaverLyricsStatus.loading);
       expect(controller.lines, isEmpty);
       expect(notifications, 3, reason: '旧代次进度必须丢弃');
 
-      progress['new']!(const KugouLyric(decodedContent: _nextSongLrc));
+      progress['new']!(
+        const KugouLyric(content: '', decodedContent: _nextSongLrc),
+      );
       expect(controller.status, SaverLyricsStatus.ready);
       expect(controller.lines.map((line) => line.text), <String>[
         '新歌第一句',
@@ -689,7 +694,7 @@ void main() {
 
       pending['old']!.complete(
         const LyricLookupResult.found(
-          KugouLyric(decodedContent: '[00:01.00]旧歌最终结果'),
+          KugouLyric(content: '', decodedContent: '[00:01.00]旧歌最终结果'),
         ),
       );
       await oldLoad;
@@ -704,6 +709,7 @@ void main() {
       pending['new']!.complete(
         const LyricLookupResult.found(
           KugouLyric(
+            content: '',
             decodedKrcContent: _krcText,
             translatedContent: _krcTranslation,
           ),
@@ -715,7 +721,10 @@ void main() {
       expect(notifications, 5);
 
       progress['new']!(
-        const KugouLyric(decodedContent: '[00:01.00]最终结果之后的迟到进度'),
+        const KugouLyric(
+          content: '',
+          decodedContent: '[00:01.00]最终结果之后的迟到进度',
+        ),
       );
       expect(controller.status, SaverLyricsStatus.ready);
       expect(controller.lines.map((line) => line.text), <String>['你好呀', '世界']);
