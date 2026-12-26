@@ -81,10 +81,16 @@ runs:
             exit 1
           fi
           if ! grep -aq '/identity' "$dest"; then
-            echo "::error::$dest 不含 /identity 路由（不是预期的 v0.3.0+ 内核）"
+            echo "::error::$dest 不含 /identity 路由（不是预期的 v0.4.0+ 内核）"
             exit 1
           fi
-          echo "校验通过：ELF arm 库且包含 /identity 内核接口"
+          for marker in '/user/info' 'membership_summary' 'viper_hifi'; do
+            if ! grep -aqF "$marker" "$dest"; then
+              echo "::error::$dest 缺少 $marker（需要 v0.4.0+ 内核，或用 kernel-version 指定兼容 tag）"
+              exit 1
+            fi
+          done
+          echo "校验通过：ELF arm 库且包含 v0.4.0+ 内核接口"
         done
 
         if [ "$NEED_WINDOWS" = "true" ]; then
@@ -98,5 +104,11 @@ runs:
           fi
           mkdir -p build/prebuilt
           cp "$dll" build/prebuilt/kugou_server.dll
-          echo "校验通过：PE DLL（已放置到 $dll）"
+          for marker in '/user/info' 'membership_summary' 'viper_hifi'; do
+            if ! grep -aqF "$marker" "$dll"; then
+              echo "::error::$dll 缺少 $marker（需要 v0.4.0+ 内核，或用 kernel-version 指定兼容 tag）"
+              exit 1
+            fi
+          done
+          echo "校验通过：PE DLL 且包含 v0.4.0+ 内核接口（已放置到 $dll）"
         fi

@@ -2005,24 +2005,48 @@ class KugouQuality {
   /// Rust 侧 song_url_new.rs 的 QUALITIES 已包含该值，按下标命中即回写此音质。
   static const String viperTape = 'viper_tape';
   static const String viperAtmos = 'viper_atmos';
+  /// v0.4.0 新增：蝰蛇全景声 3.0（type_id=99）与蝰蛇HiFi（type_id=53），
+  /// 仅走 /v5/url 与能力诊断，/v6/priv_url 的 9 档 QUALITIES 下标契约不变。
+  static const String viperAtmos3 = 'viper_atmos3';
+  static const String viperHifi = 'viper_hifi';
   static const String viperClear = 'viper_clear';
   static const String superQuality = 'super';
   static const String multitrack = 'multitrack';
 
-  /// 音质代号 → 中文标签
+  /// 音质代号 → 官方 type_id（对齐 kugou-api-core v0.4.0 quality.rs SPECS）。
+  /// 用于 /v5/url 的 usable_quality 数值与档位机器匹配，避免依赖展示文案。
+  static const Map<String, int> typeIds = {
+    viperTape: 30,
+    viperAtmos3: 99,
+    viperAtmos: 9,
+    viperHifi: 53,
+    viperClear: 33,
+    superQuality: 5,
+    hires: 4,
+    lossless: 3,
+    high: 2,
+    standard: 1,
+    multitrack: -2,
+  };
+
+  /// 音质代号 → 中文标签（对齐 kugou-api-core v0.4.0 quality.rs SPECS）。
+  /// 机器判断请用 code / type_id，切勿以 label 精确字符串作为键。
   static const labels = {
     standard: '标准音质',
-    high: '高音质',
+    high: '高品音质',
     lossless: '无损音质',
     hires: 'Hi-Res',
     viperTape: '蝰蛇母带',
     viperAtmos: '蝰蛇全景声',
+    viperAtmos3: '蝰蛇全景声3.0',
+    viperHifi: '蝰蛇HiFi',
     viperClear: '蝰蛇超清',
-    superQuality: 'Super',
+    superQuality: 'Hi-Res(super)',
     multitrack: '多轨',
   };
 
   static String labelOf(String quality) => labels[quality] ?? quality;
+  static int? typeIdOf(String quality) => typeIds[quality];
 }
 
 class KugouUserDetail {
@@ -2229,6 +2253,8 @@ class KugouUserPreference {
 
 class KugouUserVipDetail {
   final String? nickname;
+  /// 会员等级（仅来自 /user/vip/detail 的 data.membership_summary.level，
+  /// 且要求 is_member=true 与正整数；缺失时为 null，展示「暂无数据」）。
   final int? vipLevel;
   final bool isVip;
   final String? expireTime;
@@ -2296,12 +2322,23 @@ class KugouUserVipDetail {
 
     return KugouUserVipDetail(
       nickname: _strNull(data['nickname']),
-      vipLevel: _parseInt(data['vip_level'] ?? data['vip_type']),
+      // kugou-api-core v0.4.0 起标准版 /user/vip/detail 改走官方 V3/V2 链路，
+      // 响应注入 membership_summary：vip_level/vip_type 不再是等级口径
+      //（vip_type=6 是超级 VIP 类型码，绝不能当 level=6 回退）。
+      vipLevel: _membershipLevel(data['membership_summary']),
       isVip: isVip,
       expireTime: expireTime,
       conceptExpireTime: conceptExpireTime,
       busiVipList: rawBusiList,
     );
+  }
+
+  /// 仅接受 v0.4.0+ membership_summary 中「会员 + 正整数 level」的等级值。
+  static int? _membershipLevel(dynamic raw) {
+    if (raw is! Map) return null;
+    if (raw['is_member'] != true) return null;
+    final level = _parseIntOrNull(raw['level']);
+    return (level != null && level > 0) ? level : null;
   }
 }
 

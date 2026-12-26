@@ -103,14 +103,15 @@ String saverGradePointsText(KugouGradeInfo? grade) {
   return '${current ?? '--'} / ${next ?? '--'} 成长值';
 }
 
-/// 会员等级文案：`VIP N`；接口未返回等级时为 [saverStatsNoDataText]。
+/// 会员等级文案：`SVIP N`；接口未返回等级时为 [saverStatsNoDataText]。
 ///
-/// [KugouUserVipDetail.fromJson] 会把缺失的 `vip_level`/`vip_type` 解析成 0，
-/// 因此 `<= 0` 同样按「未返回等级」处理，避免展示没有意义的 `VIP 0`。
+/// kugou-api-core v0.4.0 起 [KugouUserVipDetail.vipLevel] 只从
+/// `data.membership_summary.level`（会员且正整数）解析；`<= 0` 或 null
+/// 按「未返回等级」处理，避免展示没有意义的 `SVIP 0`。
 String saverMembershipLevelText(KugouUserVipDetail? vip) {
   final level = vip?.vipLevel;
   if (level == null || level <= 0) return saverStatsNoDataText;
-  return 'VIP $level';
+  return 'SVIP $level';
 }
 
 /// 相对到期时间文案，口径与旧版 [formatVipExpireText] 一致。

@@ -11,6 +11,7 @@
 > - `Stability Checks`（`.github/workflows/stability-checks.yml`）：推送 / PR / 手动运行的 PowerShell、Flutter 与 JVM 回归测试。
 >
 > 所有工作流的 Rust 库均通过 `.github/actions/prebuilt-kernel` 直接下载上游内核 [`JunRutey/kugou-api-core`](https://github.com/JunRutey/kugou-api-core/releases) 最新 Release 的预编译产物（仅 Android `arm64-v8a` 与 Windows `x86_64`）并校验 SHA-256（可用 `kernel_version` 输入指定 tag），不再在每个构建工作流里安装 Rust 工具链或交叉编译；仓库内 `jniLibs` 也只保留 `arm64-v8a` 的预编译 `.so`。
+> 当前适配基线为上游 **v0.4.0**（仓库内 `libkugou_server.so` 已同步为该版本预编译产物），详见 [v0.4.0 内核适配说明](docs/kernel-v0.4.0-adaptation.md)。
 
 <div align="center">
 <img src="assets/images/app_icon.webp" width="128" alt="MD3Music 应用图标" />
@@ -207,17 +208,17 @@ flutter pub get
 
 ### 3. 构建 Rust 服务器（可选）
 
-仓库内的预编译 `libkugou_server.so` 可能仍来自旧内核；要使用 **v0.3.0 的 lite/standard 双身份**能力（尤其是标准版登录与取流），必须按下面步骤重新编译宿主库。`Debug Build & Test` 测试构建和 `Android Release APK` 正式构建会在 CI 中自动拉取内核并重建 arm64-v8a 库。
+仓库内随附的预编译 `libkugou_server.so` 已同步到 **v0.4.0**；若要从源码自行编译（或使用其它内核 tag），请按下面步骤准备同级内核仓库。`Debug Build & Test` 测试构建和 `Android Release` 正式构建会在 CI 中自动拉取内核并通过预编译产物覆盖 arm64-v8a 库。
 
-- **酷狗协议内核**在独立仓库 [kugou-api-core](https://github.com/JunRutey/kugou-api-core)，适配基线为 **v0.3.0**（`lite` 概念版 / `standard` 标准版双身份）；本地开发时需与本仓库**同级**放置（`../kugou-api-core`，CI 会自动 clone 并检出 `v0.3.0`）：
+- **酷狗协议内核**在独立仓库 [kugou-api-core](https://github.com/JunRutey/kugou-api-core)，适配基线为 **v0.4.0**（`lite` 概念版 / `standard` 标准版双身份 + 官方 V3/V2 会员链路与 11 档音质元数据）；本地源码编译时需与本仓库**同级**放置（`../kugou-api-core`）：
 
   ```bash
-  git clone --depth 1 --branch v0.3.0 https://github.com/JunRutey/kugou-api-core.git ../kugou-api-core
+  git clone --depth 1 --branch v0.4.0 https://github.com/JunRutey/kugou-api-core.git ../kugou-api-core
   ```
 
 - **宿主桥接层**（dart:ffi 启动函数 / JNI / 频谱）在 `kugou_api_server/host/`，通过 path 依赖把内核静态链接进 `libkugou_server.so` / `kugou_server.dll`。
 
-**账号身份说明**：登录页可在「概念版 / 标准版」之间选择。宿主为每个请求带 `X-Kugou-Platform`，按 `(userid, identity)` 隔离保存 `token / vip_token / t1`，同一酷狗号的两套身份互不覆盖、续期互不串用；账号管理会显示身份标签。标准版支持标准协议登录、续期与取流（可上探 `viper_tape`，实际以账号权益为准），但内核会停用 `/youth/*`、`/ai/free/*`、`/discovery/card/*`、`/listen/together/*`、`/newsong/recommend` 等概念版专属能力，界面相应隐藏签到会员卡、概念发现区块、频道与一起听入口，并自动改用标准版播放历史上传/读取通道。未验证的会员权益与母带取流请以真实账号测试为准。
+**账号身份说明**：登录页可在「概念版 / 标准版」之间选择。宿主为每个请求带 `X-Kugou-Platform`，按 `(userid, identity)` 隔离保存 `token / vip_token / t1`，同一酷狗号的两套身份互不覆盖、续期互不串用；账号管理会显示身份标签。标准版支持标准协议登录、续期与取流（可上探 `viper_tape`，实际以账号权益为准），但内核会停用 `/youth/*`、`/ai/free/*`、`/discovery/card/*`、`/listen/together/*`、`/newsong/recommend` 等概念版专属能力，界面相应隐藏签到会员卡、概念发现区块、频道与一起听入口，并自动改用标准版播放历史上传/读取通道。v0.4.0 起会员等级统一读取 `/user/vip/detail` 的 `data.membership_summary.level`（仅会员且正整数），显示为 `SVIP N`；标准版账号还会附带 `quality_rights` 音质权益诊断，但 `viper_hifi` / `viper_atmos3` 等需官方原生音效链的档位只做诊断，不开放下载，本应用按原始码流解码。未验证的会员权益与母带取流请以真实账号测试为准。
 
 ```bash
 # 宿主动态库（同时编译同级的 kugou-api-core）

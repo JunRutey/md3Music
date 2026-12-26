@@ -128,7 +128,7 @@ enum PlaylistSortBy { queue, title, duration }
 
 enum AudioQuality {
   standard('128', '标准音质'),
-  high('320', '高音质'),
+  high('320', '高品音质'),
   flac('flac', '无损音质'),
   hires('high', 'Hi-Res'),
   // 蝰蛇母带（等级 101，需实验开关 + VIP；关闭实验开关时请求侧钳回 Hi-Res）
@@ -1242,7 +1242,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         case '128':
           return '标准音质';
         case '320':
-          return '高音质';
+          return '高品音质';
         case 'flac':
           return '无损音质';
         case 'high':

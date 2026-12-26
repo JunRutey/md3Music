@@ -577,7 +577,7 @@ void main() {
         expect(controller.qualityLabel, '无损音质');
         expect(gateway.refreshCount, 0);
 
-        // 同一音质再次卡顿：刷新次数已用尽，降为高音质(320)。
+        // 同一音质再次卡顿：刷新次数已用尽，降为高品音质(320)。
         async.elapse(const Duration(milliseconds: 10)); // 宽限
         async.elapse(const Duration(milliseconds: 10)); // 触发并降级
         async.flushMicrotasks();
@@ -594,7 +594,7 @@ void main() {
           'https://cdn.example/hq.ogg',
         ]);
         expect(engine.initialPositions.last, const Duration(seconds: 50));
-        expect(controller.qualityLabel, '高音质');
+        expect(controller.qualityLabel, '高品音质');
         expect(controller.error, isNull);
         expect(controller.playing, isTrue);
         expect(controller.position, const Duration(seconds: 50));

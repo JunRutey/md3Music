@@ -41,7 +41,7 @@ class KugouDownloadQuality {
     ),
     KugouDownloadQuality(
       code: high,
-      label: '高音质',
+      label: '高品音质',
       description: '320kbps 有损压缩，体积小于无损档。',
     ),
     KugouDownloadQuality(
@@ -87,7 +87,21 @@ class KugouDownloadQuality {
         return 'viper_atmos';
       case 'viper_clear':
       case 'viperclear':
+      // v0.4.0：viper_clear2 是超清省流变体，家族归一到 viper_clear；
+      // 精确请求原值另由内核保存在 quality_info.requested。
+      case 'viper_clear2':
+      case 'viperclear2':
+      case 'viper-clear2':
         return 'viper_clear';
+      case 'viper_hifi':
+      case 'viperhifi':
+      case 'viper-hifi':
+        return 'viper_hifi';
+      case 'viper_atmos3':
+      case 'viperatmos3':
+      case 'viper-atmos3':
+      case 'atmos3':
+        return 'viper_atmos3';
       default:
         return raw.trim().toLowerCase();
     }
@@ -115,6 +129,13 @@ num? _numberOf(dynamic value) {
     final n = num.tryParse(value.trim());
     if (n != null && n.isFinite && n > 0) return n;
   }
+  return null;
+}
+
+int? _intOf(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
   return null;
 }
 
@@ -148,6 +169,9 @@ class KugouQualityOption {
     this.container,
     this.selectable = false,
     this.reason = '',
+    this.typeId,
+    this.defaultListenGate,
+    this.requiresClientDsp = false,
   });
 
   final String quality;
@@ -166,6 +190,13 @@ class KugouQualityOption {
   /// 仅当档位已验证可下载、歌曲有该档资源且当前账号可获取时才为 true。
   final bool selectable;
   final String reason;
+  /// v0.4.0+ quality_capabilities.options 提供的官方音质 type_id。
+  final int? typeId;
+  /// v0.4.0+ 默认试听门槛（官方 listen gate，仅诊断用）。
+  final String? defaultListenGate;
+  /// v0.4.0+ 是否需要官方客户端原生音效链（VNS/DRL/SRNet/Panoramic 等）。
+  /// 本应用用普通解码器播放，只能按原始码流解码，不自带蝰蛇 DSP 效果。
+  final bool requiresClientDsp;
 
   bool get isKnownDownloadTier => KugouDownloadQuality.byCode(quality) != null;
 
@@ -192,6 +223,9 @@ class KugouQualityOption {
       container: container,
       selectable: selectable ?? this.selectable,
       reason: reason ?? this.reason,
+      typeId: typeId,
+      defaultListenGate: defaultListenGate,
+      requiresClientDsp: requiresClientDsp,
     );
   }
 
@@ -242,6 +276,11 @@ class KugouQualityOption {
     }
     return parts.isEmpty ? null : parts.join(' · ');
   }
+
+  /// 对需要原生音效引擎的档位给出如实说明，避免把原始码流误认为带蝰蛇 DSP。
+  String? get dspNotice => requiresClientDsp
+      ? '需官方客户端原生音效引擎支持（本应用按原始码流解码）'
+      : null;
 }
 
 String formatQualityFileSize(num bytes) {
@@ -495,6 +534,9 @@ class KugouQualityCapabilities {
         obtainable: obtainable,
         freeListen: freeListen,
       ),
+      typeId: _intOf(m['type_id']),
+      defaultListenGate: _nonEmptyString(m['default_listen_gate']),
+      requiresClientDsp: _flag(m['requires_client_dsp']),
     );
   }
 
@@ -565,7 +607,9 @@ class KugouQualityCapabilities {
     }
     const diagnosticOrder = <String>[
       'viper_tape',
+      'viper_atmos3',
       'viper_atmos',
+      'viper_hifi',
       'viper_clear',
       'super',
       'high',

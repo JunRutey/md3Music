@@ -245,7 +245,7 @@ void main() {
       expect(
         saverMembershipLevelText(const KugouUserVipDetail(vipLevel: 0)),
         '暂无数据',
-        reason: 'fromJson 会把缺失的 vip_level 解析为 0，不能展示成 VIP 0',
+        reason: 'v0.4.0 从 membership_summary.level 解析，缺失时不能展示成 SVIP 0',
       );
       expect(
         saverMembershipLevelText(
@@ -255,7 +255,34 @@ void main() {
       );
       expect(
         saverMembershipLevelText(const KugouUserVipDetail(vipLevel: 8)),
-        'VIP 8',
+        'SVIP 8',
+      );
+      // kugou-api-core v0.4.0：只认 membership_summary.level（会员且正整数），
+      // 不回退 vip_level / vip_type（vip_type=6 是类型码而非等级）。
+      expect(
+        KugouUserVipDetail.fromJson({
+          'status': 1,
+          'data': {
+            'vip_type': 6,
+            'vip_level': 9,
+            'membership_summary': {'is_member': true, 'level': 6, 'member_type': 'suvip'},
+          },
+        }).vipLevel,
+        6,
+      );
+      expect(
+        KugouUserVipDetail.fromJson({
+          'status': 1,
+          'data': {'vip_type': 6, 'membership_summary': {'is_member': false, 'level': 6}},
+        }).vipLevel,
+        isNull,
+      );
+      expect(
+        KugouUserVipDetail.fromJson({
+          'status': 1,
+          'data': {'membership_summary': {'is_member': true, 'level': 0}},
+        }).vipLevel,
+        isNull,
       );
 
       final noVip = saverMembershipRows(
@@ -919,7 +946,7 @@ void main() {
       expect(find.text('1天1小时1分'), findsOneWidget);
 
       expect(find.text('会员等级'), findsOneWidget);
-      expect(find.text('VIP 6'), findsOneWidget);
+      expect(find.text('SVIP 6'), findsOneWidget);
       expect(find.text('畅听会员'), findsOneWidget);
       expect(find.text('概念会员'), findsOneWidget);
       // 2099 年必然远于当前时间；具体年数随执行时间变化，只断言关键后缀。
@@ -976,7 +1003,7 @@ void main() {
       expect(find.text('10 / 100 成长值'), findsOneWidget);
       expect(find.text('1小时1分'), findsOneWidget);
       expect(find.byKey(const Key('saver-account-vip')), findsOneWidget);
-      expect(find.text('VIP 4'), findsOneWidget);
+      expect(find.text('SVIP 4'), findsOneWidget);
       expect(find.text('畅听会员'), findsOneWidget);
       expect(find.text('未开通'), findsOneWidget);
     });
@@ -1024,7 +1051,7 @@ void main() {
 
       expect(find.byKey(const Key('saver-account-stats-error')), findsNothing);
       expect(find.byKey(const Key('saver-account-vip')), findsOneWidget);
-      expect(find.text('VIP 6'), findsOneWidget);
+      expect(find.text('SVIP 6'), findsOneWidget);
       expect(find.text('畅听会员'), findsOneWidget);
       expect(find.text('概念会员'), findsOneWidget);
       expect(find.text('未开通'), findsOneWidget);
@@ -1047,7 +1074,7 @@ void main() {
       // 等级、成长值、时长、会员等级各一处「暂无数据」；两条会员行显示未开通。
       expect(find.text('LV.0'), findsNothing);
       expect(find.text('0分钟'), findsNothing);
-      expect(find.text('VIP 0'), findsNothing);
+      expect(find.text('SVIP 0'), findsNothing);
       expect(find.text('暂无数据'), findsNWidgets(4));
       expect(find.text('未开通'), findsNWidgets(2));
       final progress = tester.widget<LinearProgressIndicator>(
@@ -1111,7 +1138,7 @@ void main() {
       expect(find.byKey(const Key('saver-account-duration')), findsOneWidget);
       expect(find.byKey(const Key('saver-account-vip')), findsOneWidget);
       expect(find.text('LV.12'), findsOneWidget);
-      expect(find.text('VIP 10'), findsOneWidget);
+      expect(find.text('SVIP 10'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

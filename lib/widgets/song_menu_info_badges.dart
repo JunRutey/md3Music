@@ -58,7 +58,7 @@ String? localQualityLabel(String? quality) {
     case '128':
       return '标准';
     case '320':
-      return '高音质';
+      return '高品音质';
     case 'flac':
       return '无损';
     case 'high':
