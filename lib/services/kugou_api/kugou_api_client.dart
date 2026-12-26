@@ -1590,6 +1590,8 @@ class KugouApiClient {
         ];
       case KugouQuality.high: // '320'
         return [KugouQuality.high, KugouQuality.standard];
+      case KugouQuality.standard: // '128'
+        return [KugouQuality.standard];
       default:
         // 与上游 fallback_chain 一致：显式请求的其他已知档位先尝试自身，
         // 再回到已验证的常规阶梯；未知值不臆造档位，只请求标准音质。
