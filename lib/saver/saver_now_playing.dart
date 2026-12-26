@@ -261,6 +261,8 @@ class SaverNowPlayingPage extends StatefulWidget {
 
 const double _kSaverPlaybackToolbarHeight = 64;
 const double _kSaverMiniLyricsStageHeight = 76;
+/// 封面上下留白、迷你歌词、细进度线、状态行、三键播控、底部图标行与底部留白之和。
+const double _kSaverPlayerFixedHeight = 336;
 
 class _SaverNowPlayingPageState extends State<SaverNowPlayingPage> {
   late final SaverLyricsController _lyrics;
@@ -442,51 +444,56 @@ class _SaverNowPlayingPageState extends State<SaverNowPlayingPage> {
         final double width = constraints.maxWidth;
         // 与椒盐音乐一致的封面尺寸：左右各留约 30dp，矮屏时按可用高度收缩。
         final double byWidth = (width - 60).clamp(160.0, 360.0).toDouble();
-        final double byHeight = math.max(availableHeight - 330.0, 160.0);
+        // 324dp 为封面上下留白、迷你歌词与播控的大致固定高度，另留 12dp 底部呼吸。
+        final double byHeight = math.max(
+          availableHeight - _kSaverPlayerFixedHeight,
+          160.0,
+        );
         final double coverSize = math
             .min(byWidth, byHeight)
             .clamp(160.0, 360.0)
             .toDouble();
+        // 不把 LayoutBuilder 包进 IntrinsicHeight；直接按剩余空间分配到歌词与播控之间，
+        // 空间不足时保留最小间距并交给外层滚动。
+        final double controlsGap = math.max(
+          18.0,
+          availableHeight - coverSize - _kSaverPlayerFixedHeight,
+        );
         return SingleChildScrollView(
           padding: EdgeInsets.only(top: topInset, bottom: bottomInset + 12),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: availableHeight),
-            child: IntrinsicHeight(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox(height: 8),
-                  Center(
-                    child: _SaverNowPlayingCover(song: song, size: coverSize),
-                  ),
-                  const SizedBox(height: 24),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 30),
-                    child: SaverLyricsPanel(
-                      player: player,
-                      controller: _lyrics,
-                      mode: SaverLyricsPanelMode.mini,
-                      height: _kSaverMiniLyricsStageHeight,
-                      onMiniLyricsTap: _expandLyrics,
-                    ),
-                  ),
-                  const Spacer(),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _buildProgressSection(context, player),
-                        const SizedBox(height: 4),
-                        _buildTransport(context, player),
-                        const SizedBox(height: 6),
-                        _buildBottomActions(context, player, favorites, song),
-                      ],
-                    ),
-                  ),
-                ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 8),
+              Center(
+                child: _SaverNowPlayingCover(song: song, size: coverSize),
               ),
-            ),
+              const SizedBox(height: 24),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 30),
+                child: SaverLyricsPanel(
+                  player: player,
+                  controller: _lyrics,
+                  mode: SaverLyricsPanelMode.mini,
+                  height: _kSaverMiniLyricsStageHeight,
+                  onMiniLyricsTap: _expandLyrics,
+                ),
+              ),
+              SizedBox(height: controlsGap),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildProgressSection(context, player),
+                    const SizedBox(height: 4),
+                    _buildTransport(context, player),
+                    const SizedBox(height: 6),
+                    _buildBottomActions(context, player, favorites, song),
+                  ],
+                ),
+              ),
+            ],
           ),
         );
       },
