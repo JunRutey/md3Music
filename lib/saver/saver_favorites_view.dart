@@ -10,10 +10,12 @@ import 'saver_player.dart';
 import 'saver_song_artwork.dart';
 
 /// 保存器的账号收藏视图：只读云端「我喜欢」，支持大数据量分页、播放、
-/// 单首保存、关键词搜索、按歌手分组，以及进入选择模式后批量保存。
+/// 单首保存、关键词搜索，以及进入选择模式后批量保存。
 ///
-/// 搜索与分组只作用于当前已加载的收藏；点歌队列始终是当前可见歌曲的
-/// 扁平顺序。批量选择模式固定展示全部已加载歌曲，不受搜索与分组影响。
+/// 收藏始终是扁平列表，严格保持 [SaverFavoritesController.songs] 的云端
+/// 加载顺序，不按歌手分组，也不提供分组切换。搜索只对当前已加载的收藏做
+/// 扁平过滤并保留原顺序；点歌队列与索引始终是当前可见歌曲的顺序。
+/// 批量选择模式固定展示全部已加载歌曲的扁平列表，不受搜索影响。
 class SaverFavoritesView extends StatefulWidget {
   const SaverFavoritesView({
     super.key,
@@ -44,7 +46,6 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
   final Set<String> _selectedIds = <String>{};
   late String _authKey;
   String _keyword = '';
-  bool _groupedByArtist = true;
   bool _selecting = false;
   bool _selectingAll = false;
 
@@ -65,7 +66,6 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
       widget.auth.addListener(_onAuthChanged);
       _authKey = _readAuthKey();
       _resetSearchState();
-      _groupedByArtist = true;
       _selectedIds.clear();
       _selecting = false;
     }
@@ -73,7 +73,6 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
       oldWidget.favorites.removeListener(_onFavoritesChanged);
       widget.favorites.addListener(_onFavoritesChanged);
       _resetSearchState();
-      _groupedByArtist = true;
       _selectedIds.clear();
       _selecting = false;
     }
@@ -94,7 +93,7 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
     return '${auth.loggedIn}|${auth.userid ?? ''}|${auth.identity.id}';
   }
 
-  /// 登录态、账号或身份变化时清空搜索与选择，分组视图回到默认的「按歌手」。
+  /// 登录态、账号或身份变化时清空搜索与选择；列表始终按加载顺序扁平展示。
   void _onAuthChanged() {
     final key = _readAuthKey();
     if (key == _authKey) return;
@@ -104,12 +103,10 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
         _keyword.isNotEmpty ||
         _searchCtrl.text.isNotEmpty ||
         _selecting ||
-        _selectedIds.isNotEmpty ||
-        !_groupedByArtist;
+        _selectedIds.isNotEmpty;
     if (!hasState) return;
     setState(() {
       _resetSearchState();
-      _groupedByArtist = true;
       _selectedIds.clear();
       _selecting = false;
     });
@@ -137,12 +134,6 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
             favorites.status == SaverFavoritesStatus.idle);
     if (reloading && (_keyword.isNotEmpty || _searchCtrl.text.isNotEmpty)) {
       _resetSearchState();
-      changed = true;
-    }
-    if (favorites.songs.isEmpty &&
-        favorites.status == SaverFavoritesStatus.idle &&
-        !_groupedByArtist) {
-      _groupedByArtist = true;
       changed = true;
     }
     final available = favorites.songs.map((s) => s.id).toSet();
@@ -184,7 +175,7 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
     FocusScope.of(context).unfocus();
     setState(() {
       _selecting = true;
-      // 批量选择始终针对全部已加载收藏：退出搜索与分组，展示扁平列表。
+      // 批量选择始终针对全部已加载收藏：退出搜索，展示全部已加载歌曲的扁平列表。
       _resetSearchState();
       _selectedIds
         ..clear()
@@ -329,14 +320,7 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
 
     final songs = favorites.songs;
     final filtered = filterSaverFavoriteSongs(songs, _keyword);
-    final groups = _groupedByArtist
-        ? groupSaverFavoriteSongs(filtered)
-        : const <SaverFavoriteGroup>[];
-    final visibleSongs = _selecting
-        ? songs
-        : _groupedByArtist
-            ? <Song>[for (final group in groups) ...group.songs]
-            : filtered;
+    final visibleSongs = _selecting ? songs : filtered;
     return Column(
       children: [
         _buildHeader(context, scheme, favorites),
@@ -351,7 +335,7 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
                 ? _buildSelectionList(scheme, favorites)
                 : visibleSongs.isEmpty
                     ? _buildNoMatch()
-                    : _buildFavoritesList(context, scheme, favorites, visibleSongs, groups),
+                    : _buildFavoritesList(context, scheme, favorites, visibleSongs),
           ),
         ),
       ],
@@ -401,33 +385,6 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: SegmentedButton<bool>(
-              key: const Key('saver-favorites-view-mode'),
-              segments: const [
-                ButtonSegment<bool>(
-                  value: true,
-                  icon: Icon(Icons.person_rounded, size: 18),
-                  label: Text('按歌手'),
-                ),
-                ButtonSegment<bool>(
-                  value: false,
-                  icon: Icon(Icons.view_list_rounded, size: 18),
-                  label: Text('列表'),
-                ),
-              ],
-              selected: {_groupedByArtist},
-              onSelectionChanged: (selection) {
-                if (selection.isEmpty) return;
-                final grouped = selection.first;
-                if (grouped == _groupedByArtist) return;
-                setState(() => _groupedByArtist = grouped);
-              },
-              showSelectedIcon: false,
-            ),
-          ),
           if (favorites.hasMore) ...[
             const SizedBox(height: 8),
             Row(
@@ -474,88 +431,27 @@ class _SaverFavoritesViewState extends State<SaverFavoritesView> {
     );
   }
 
-  /// 收藏列表：按歌手模式下在每位歌手的歌曲前插入分组标题；传给点歌的队列
-  /// 始终是当前可见歌曲的扁平顺序（分组模式即各分组依次展开后的顺序）。
+  /// 收藏列表：始终按 [visibleSongs] 的顺序扁平展示，不插入任何分组标题。
+  /// 传给点歌的队列 [visibleSongs] 与索引即当前可见歌曲的顺序。
   Widget _buildFavoritesList(
     BuildContext context,
     ColorScheme scheme,
     SaverFavoritesController favorites,
     List<Song> visibleSongs,
-    List<SaverFavoriteGroup> groups,
   ) {
-    final rows = <_FavoritesRow>[];
-    if (_groupedByArtist) {
-      var index = 0;
-      for (final group in groups) {
-        rows.add(_FavoritesGroupRow(group));
-        for (final song in group.songs) {
-          rows.add(_FavoritesSongRow(song, index++));
-        }
-      }
-    } else {
-      for (var index = 0; index < visibleSongs.length; index++) {
-        rows.add(_FavoritesSongRow(visibleSongs[index], index));
-      }
-    }
     return ListView.separated(
       controller: _scroll,
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
-      itemCount: rows.length + 1,
+      itemCount: visibleSongs.length + 1,
       separatorBuilder: (_, index) =>
-          index == rows.length - 1 ? const SizedBox.shrink() : const SizedBox(height: 6),
+          index == visibleSongs.length - 1 ? const SizedBox.shrink() : const SizedBox(height: 6),
       itemBuilder: (context, index) {
-        if (index == rows.length) {
+        if (index == visibleSongs.length) {
           return _buildFooter(context, scheme, favorites);
         }
-        final row = rows[index];
-        if (row is _FavoritesSongRow) {
-          return _buildSongTile(scheme, row.song, visibleSongs, row.index);
-        }
-        return _buildGroupHeader(context, scheme, (row as _FavoritesGroupRow).group);
+        return _buildSongTile(scheme, visibleSongs[index], visibleSongs, index);
       },
-    );
-  }
-
-  Widget _buildGroupHeader(
-    BuildContext context,
-    ColorScheme scheme,
-    SaverFavoriteGroup group,
-  ) {
-    final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      key: ValueKey<String>('saver-favorites-group-${group.artist}'),
-      padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
-      child: Row(
-        children: [
-          Icon(Icons.person_rounded, size: 18, color: scheme.primary),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              group.artist,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            key: ValueKey<String>('saver-favorites-group-count-${group.artist}'),
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
-            decoration: BoxDecoration(
-              color: scheme.secondaryContainer,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              '${group.count} 首',
-              style: textTheme.labelSmall?.copyWith(
-                color: scheme.onSecondaryContainer,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -872,25 +768,6 @@ class _FavoritesMessage extends StatelessWidget {
       ),
     );
   }
-}
-
-sealed class _FavoritesRow {
-  const _FavoritesRow();
-}
-
-final class _FavoritesGroupRow extends _FavoritesRow {
-  const _FavoritesGroupRow(this.group);
-
-  final SaverFavoriteGroup group;
-}
-
-final class _FavoritesSongRow extends _FavoritesRow {
-  const _FavoritesSongRow(this.song, this.index);
-
-  final Song song;
-
-  /// 目标歌曲在当前可见扁平队列中的索引。
-  final int index;
 }
 
 /// 搜索无匹配时的空态：说明原因并保留清空搜索入口，可随父级下拉刷新。

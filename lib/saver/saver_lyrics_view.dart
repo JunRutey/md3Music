@@ -6,6 +6,18 @@ import '../widgets/apple_lyrics/models/lyric_line.dart';
 import 'saver_lyrics.dart';
 import 'saver_player.dart';
 
+/// 歌词面板的展示形态。
+enum SaverLyricsPanelMode {
+  /// 完整同步歌词列表，供全屏歌词页使用。
+  full,
+
+  /// 播放页封面下的两行迷你歌词，点按进入全屏歌词。
+  mini,
+}
+
+/// 封面下迷你歌词的默认高度：当前行 + 下一行。
+const double _kSaverMiniLyricsHeight = 76;
+
 /// 保存器播放页的歌词面板（Material 3）。
 ///
 /// 直接嵌入播放页即可：面板会跟随 [player] 的当前歌曲自动调用
@@ -43,6 +55,8 @@ class SaverLyricsPanel extends StatefulWidget {
     this.controller,
     this.onSeek,
     this.height,
+    this.mode = SaverLyricsPanelMode.full,
+    this.onMiniLyricsTap,
   }) : assert(height == null || height > 0);
 
   final SaverPlayerController player;
@@ -55,6 +69,12 @@ class SaverLyricsPanel extends StatefulWidget {
 
   /// 高度约束无界时使用的面板高度；有界时以父级约束为准。
   final double? height;
+
+  /// 展示形态：默认完整歌词列表；[SaverLyricsPanelMode.mini] 为封面下迷你歌词。
+  final SaverLyricsPanelMode mode;
+
+  /// 迷你歌词被点按时的回调（通常用于展开全屏歌词）。
+  final VoidCallback? onMiniLyricsTap;
 
   @override
   State<SaverLyricsPanel> createState() => _SaverLyricsPanelState();
@@ -181,10 +201,18 @@ class _SaverLyricsPanelState extends State<SaverLyricsPanel> {
         final double height = _resolveHeight(context, constraints);
         final Widget content;
         final song = player.currentSong;
+        final bool mini = widget.mode == SaverLyricsPanelMode.mini;
         if (song == null) {
-          content = const _SaverLyricsMessage(
+          content = _SaverLyricsMessage(
             icon: Icons.lyrics_outlined,
             title: '暂无歌词',
+            compact: mini,
+          );
+        } else if (mini) {
+          content = SaverLyricsMiniView(
+            controller: controller,
+            position: player.position,
+            onTap: widget.onMiniLyricsTap,
           );
         } else {
           content = SaverLyricsView(
@@ -220,9 +248,253 @@ class _SaverLyricsPanelState extends State<SaverLyricsPanel> {
           ? constraints.maxHeight
           : explicit;
     }
+    if (widget.mode == SaverLyricsPanelMode.mini) {
+      if (bounded && constraints.maxHeight < _kSaverMiniLyricsHeight) {
+        return constraints.maxHeight;
+      }
+      return _kSaverMiniLyricsHeight;
+    }
     if (bounded) return constraints.maxHeight;
     final double screenHeight = MediaQuery.sizeOf(context).height;
     return (screenHeight * 0.36).clamp(180.0, 360.0).toDouble();
+  }
+}
+
+/// 播放页封面下的迷你歌词：左对齐展示当前行（高亮加粗）与下一行（弱化），
+/// 尚未唱到第一句时两行都弱化；加载、空态与错误态也以同样的两行高度占位，
+/// 不会撑开大卡片或挤动封面与播控。
+///
+/// 整块区域是一个按钮：点按触发 [onTap] 进入全屏歌词，不在迷你区做逐行跳转。
+class SaverLyricsMiniView extends StatelessWidget {
+  const SaverLyricsMiniView({
+    super.key,
+    required this.controller,
+    required this.position,
+    this.onTap,
+    this.padding = const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+  });
+
+  final SaverLyricsController controller;
+  final Duration position;
+  final VoidCallback? onTap;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final TextTheme textTheme = Theme.of(context).textTheme;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, Widget? _) {
+        return Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: const Key('saver-lyrics-preview'),
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(12),
+            child: Semantics(
+              button: onTap != null,
+              label: '展开全屏歌词',
+              child: Padding(
+                padding: padding,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: _buildContent(context, scheme, textTheme),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildContent(
+    BuildContext context,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    switch (controller.status) {
+      case SaverLyricsStatus.idle:
+      case SaverLyricsStatus.loading:
+        return _SaverMiniLyricsSkeleton(color: scheme.onSurface);
+      case SaverLyricsStatus.empty:
+        return _SaverMiniLyricsMessage(
+          title: '暂无歌词',
+          subtitle: controller.emptyReason,
+          scheme: scheme,
+          textTheme: textTheme,
+        );
+      case SaverLyricsStatus.error:
+        return _SaverMiniLyricsMessage(
+          title: controller.error ?? SaverLyricsController.networkErrorMessage,
+          subtitle: '点按查看并重试',
+          scheme: scheme,
+          textTheme: textTheme,
+        );
+      case SaverLyricsStatus.ready:
+        final List<LyricLine> lines = controller.lines;
+        if (lines.isEmpty) {
+          return _SaverMiniLyricsMessage(
+            title: '暂无歌词',
+            scheme: scheme,
+            textTheme: textTheme,
+          );
+        }
+        final int activeIndex = controller.activeIndexFor(position);
+        final List<_SaverMiniLyricEntry> entries = <_SaverMiniLyricEntry>[];
+        if (activeIndex < 0) {
+          // 前奏阶段还没唱到第一句：和椒盐音乐一样先弱化预告前两句。
+          for (int index = 0; index < lines.length && index < 2; index++) {
+            entries.add(
+              _SaverMiniLyricEntry(index: index, active: false),
+            );
+          }
+        } else {
+          entries.add(
+            _SaverMiniLyricEntry(index: activeIndex, active: true),
+          );
+          if (activeIndex + 1 < lines.length) {
+            entries.add(
+              _SaverMiniLyricEntry(index: activeIndex + 1, active: false),
+            );
+          }
+        }
+        final TextStyle base =
+            textTheme.titleMedium ?? const TextStyle(fontSize: 16);
+        final TextStyle activeStyle = base.copyWith(
+          fontSize: 17,
+          height: 1.32,
+          fontWeight: FontWeight.w700,
+          color: scheme.onSurface,
+        );
+        final TextStyle upcomingStyle = base.copyWith(
+          fontSize: 17,
+          height: 1.32,
+          fontWeight: FontWeight.w500,
+          color: scheme.onSurface.withValues(alpha: 0.46),
+        );
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (final _SaverMiniLyricEntry entry in entries)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  lines[entry.index].text,
+                  key: ValueKey<String>('saver-mini-lyric-${entry.index}'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.left,
+                  style: entry.active ? activeStyle : upcomingStyle,
+                ),
+              ),
+          ],
+        );
+      }
+  }
+}
+
+class _SaverMiniLyricEntry {
+  const _SaverMiniLyricEntry({required this.index, required this.active});
+
+  final int index;
+  final bool active;
+}
+
+class _SaverMiniLyricsMessage extends StatelessWidget {
+  const _SaverMiniLyricsMessage({
+    required this.title,
+    required this.scheme,
+    required this.textTheme,
+    this.subtitle,
+  });
+
+  final String title;
+  final String? subtitle;
+  final ColorScheme scheme;
+  final TextTheme textTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style:
+              (textTheme.titleMedium ?? const TextStyle(fontSize: 16)).copyWith(
+                fontSize: 17,
+                height: 1.32,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface.withValues(alpha: 0.72),
+              ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          subtitle ?? '',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: (textTheme.bodySmall ?? const TextStyle(fontSize: 12)).copyWith(
+            fontSize: 12.5,
+            color: scheme.onSurface.withValues(alpha: 0.46),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SaverMiniLyricsSkeleton extends StatelessWidget {
+  const _SaverMiniLyricsSkeleton({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: '正在加载歌词',
+      child: ExcludeSemantics(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            FractionallySizedBox(
+              widthFactor: 0.56,
+              alignment: Alignment.centerLeft,
+              child: _SaverMiniSkeletonBar(color: color),
+            ),
+            const SizedBox(height: 12),
+            FractionallySizedBox(
+              widthFactor: 0.38,
+              alignment: Alignment.centerLeft,
+              child: _SaverMiniSkeletonBar(color: color),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SaverMiniSkeletonBar extends StatelessWidget {
+  const _SaverMiniSkeletonBar({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 13,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(13),
+      ),
+    );
   }
 }
 
@@ -628,17 +900,35 @@ class _SaverLyricsMessage extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.action,
+    this.compact = false,
   });
 
   final IconData icon;
   final String title;
   final String? subtitle;
   final Widget? action;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final TextTheme textTheme = Theme.of(context).textTheme;
+    if (compact) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style:
+              (textTheme.titleMedium ?? const TextStyle(fontSize: 16)).copyWith(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface.withValues(alpha: 0.72),
+              ),
+        ),
+      );
+    }
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
