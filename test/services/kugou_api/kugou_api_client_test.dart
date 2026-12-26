@@ -70,6 +70,38 @@ void main() {
       expect(lyric.decodedContent, lrcText);
     });
 
+    test('场景1变体: KRC decodeContent 为空串或纯空白时不遮蔽有效 LRC', () {
+      for (final blank in <String>['', '   ', '\n\t ', '\u00A0\n ']) {
+        final lyric = KugouApiClient.mergeLyricResponses(lrcJson, <String, dynamic>{
+          'content': 'BASE64_KRC_RAW',
+          'decodeContent': blank,
+        });
+
+        expect(lyric, isNotNull);
+        expect(lyric!.decodedKrcContent, isNull);
+        expect(lyric.decodedContent, lrcText);
+        expect(lyric.displayKrcLyric, isNull);
+        expect(lyric.displayLrcLyric, lrcText);
+        expect(lyric.displayLyric, lrcText);
+      }
+    });
+
+    test('场景1变体: 显式 decodeKrcContent 为空白时继续选择非空 decodeContent', () {
+      final lyric = KugouApiClient.mergeLyricResponses(
+        lrcJson,
+        <String, dynamic>{
+          'content': 'BASE64_KRC_RAW',
+          'decodeKrcContent': ' \n\t ',
+          'decodeContent': krcText,
+        },
+      );
+
+      expect(lyric, isNotNull);
+      expect(lyric!.decodedKrcContent, krcText);
+      expect(lyric.decodedContent, lrcText);
+      expect(lyric.displayLyric, krcText);
+    });
+
     test('场景2: 仅 LRC 成功（KRC 失败）— decodedKrcContent 为 null', () {
       // KRC 请求失败 → krcJson 为 null
       final lyric = KugouApiClient.mergeLyricResponses(lrcJson, null);

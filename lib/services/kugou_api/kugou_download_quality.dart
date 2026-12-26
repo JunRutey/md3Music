@@ -23,6 +23,14 @@ class KugouDownloadQuality {
   static const String dspRawDecodeNotice =
       '需官方客户端原生音效引擎支持（本应用按原始码流解码）';
 
+  /// 蝰蛇母带探针未确认时的身份/权益说明。
+  ///
+  /// 仅用于“歌曲提供该档但当前取址核验未取得完整音频”的场景；
+  /// 上游已明确标记不可获取/未提供的档位不展示此说明，避免误导。
+  static const String viperTapeProbeGuidance =
+      '蝰蛇母带通常需要标准版 SVIP 权益，概念版最高常规档位为 Hi-Res。'
+      '可切换到标准版并重新登录验证；实际以本歌曲核验结果为准。';
+
   static const String standard = KugouQuality.standard;
   static const String high = KugouQuality.high;
   static const String lossless = KugouQuality.lossless;
@@ -224,7 +232,10 @@ class KugouQualityOption {
       case 'obtainability_not_reported':
         return '上游未返回可获取状态，无法确认';
       case 'probe_not_obtainable':
-        return '当前账号未取得此档位的完整音频';
+        final requirement = vipRequirementLabel;
+        return requirement == null
+            ? '当前账号未取得此档位的完整音频'
+            : '当前账号未取得此档位的完整音频（需 $requirement）';
       default:
         return '当前不可下载';
     }
@@ -247,6 +258,14 @@ class KugouQualityOption {
   String? get dspNotice => requiresClientDsp
       ? KugouDownloadQuality.dspRawDecodeNotice
       : null;
+
+  /// 探针未确认的蝰蛇母带补充说明；只对“歌曲有该档、但实际取址未取得”
+  /// 的未确认结果给出身份/权益提示，不覆盖上游已知的不可获取原因。
+  String? get probeGuidance {
+    if (selectable || reason != 'probe_not_obtainable') return null;
+    if (quality != KugouQuality.viperTape) return null;
+    return KugouDownloadQuality.viperTapeProbeGuidance;
+  }
 }
 
 String formatQualityFileSize(num bytes) {

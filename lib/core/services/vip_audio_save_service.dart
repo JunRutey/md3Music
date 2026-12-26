@@ -279,6 +279,16 @@ class VipAudioSaveService extends ChangeNotifier {
 
   static final VipAudioSaveService instance = VipAudioSaveService._();
 
+  /// 仅测试宿主使用：允许在非 Android/Windows 的单元测试主机上覆盖平台门槛，
+  /// 覆盖到门槛之后的探测/保存流程。生产环境保持 false，不改变真实平台支持范围。
+  static bool debugAssumeSavePlatformSupported = false;
+
+  static bool get _platformSupportsVipSave =>
+      !kIsWeb &&
+      (Platform.isAndroid ||
+          Platform.isWindows ||
+          debugAssumeSavePlatformSupported);
+
   static const MethodChannel _channel = MethodChannel(
     'com.md3music.md3music/vip_audio_saver',
   );
@@ -371,7 +381,7 @@ class VipAudioSaveService extends ChangeNotifier {
     if (isBusy) {
       return VipDownloadOptionsResult.failure('已有高品质音频保存任务进行中');
     }
-    if (kIsWeb || !(Platform.isAndroid || Platform.isWindows)) {
+    if (!_platformSupportsVipSave) {
       return VipDownloadOptionsResult.failure('当前平台暂不支持保存高品质音频');
     }
     if (!song.isOnline || song.isCloud) {
@@ -428,8 +438,10 @@ class VipAudioSaveService extends ChangeNotifier {
     // 上游没有给出账号可获取状态时，用当前已登录凭证实际解析一遍。
     // 这与正式下载使用同一套服务端校验，因此不会把歌曲的“付费门槛”误判为
     // 当前账号无权，也不会仅凭会员自称就把不可取的档位放出来。
+    // 即使其他档位已由上游标记为可获取，也仍要核验这些未确认档位：
+    // withProbedObtainability 只修改待核验项，不会降级已有可选项。
     final needProbe = caps.tiersNeedingEntitlementProbe;
-    if (!caps.hasSelectable && needProbe.isNotEmpty) {
+    if (needProbe.isNotEmpty) {
       final confirmed = await _probeObtainableTiers(api, song, needProbe);
       caps = caps.withProbedObtainability(confirmed);
     }
@@ -599,7 +611,7 @@ class VipAudioSaveService extends ChangeNotifier {
     _totalBytes = 0;
     _cancelToken = null;
 
-    if (kIsWeb || !(Platform.isAndroid || Platform.isWindows)) {
+    if (!_platformSupportsVipSave) {
       return _fail(operation, '当前平台暂不支持保存高品质音频');
     }
     if (!song.isOnline || song.isCloud) {

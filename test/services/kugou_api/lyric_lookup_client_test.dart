@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:md3music/data/models/song.dart';
+import 'package:md3music/saver/saver_lyrics.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/services/kugou_api/kugou_endpoints.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
@@ -149,6 +151,73 @@ void main() {
     expect((await request).lyric?.translatedContent, contains('中文翻译'));
   });
 
+  test('KRC 解码为空串或纯空白时最终结果仍返回有效 LRC', () async {
+    const lrcText = '[00:01.00]LRC 仍然可用\n[00:03.00]第二句';
+    for (final blankKrc in <String>['', '   ', '\n\t ', '\u00A0\n ']) {
+      respondOverride = (options) {
+        if (options.path == KugouEndpoints.searchLyric) {
+          return (200, {
+            'candidates': [
+              {'id': 'main', 'accesskey': 'key'},
+            ],
+          });
+        }
+        if (options.path == KugouEndpoints.lyric) {
+          if (options.queryParameters['fmt'] == 'krc') {
+            return (200, {
+              'content': 'RAW_KRC',
+              'decodeContent': blankKrc,
+            });
+          }
+          return (200, {
+            'content': 'RAW_LRC',
+            'decodeContent': lrcText,
+          });
+        }
+        return (HttpStatus.notFound, const <String, Object?>{});
+      };
+
+      final result = await client.getLyricResult('hash-blank-krc');
+
+      expect(result.status, LyricLookupStatus.found);
+      expect(result.lyric, isNotNull);
+      expect(result.lyric!.decodedKrcContent, isNull);
+      expect(result.lyric!.decodedContent, lrcText);
+      expect(result.lyric!.displayKrcLyric, isNull);
+      expect(result.lyric!.displayLyric, lrcText);
+    }
+  });
+
+  test('只有翻译而主歌词解码全为空白时不发布进度，也不算 found', () async {
+    final progress = <KugouLyric>[];
+    respondOverride = (options) {
+      if (options.path == KugouEndpoints.searchLyric) {
+        return (200, {
+          'candidates': [
+            {'id': 'main', 'accesskey': 'key'},
+          ],
+        });
+      }
+      if (options.path == KugouEndpoints.lyric) {
+        return (200, {
+          'content': '   ',
+          'decodeContent': '\n\t ',
+          'translated_content': '[00:01.00]只有翻译没有正文',
+        });
+      }
+      return (HttpStatus.notFound, const <String, Object?>{});
+    };
+
+    final result = await client.getLyricResult(
+      'hash-translation-only',
+      onProgress: progress.add,
+    );
+
+    expect(result.status, LyricLookupStatus.invalidData);
+    expect(result.lyric, isNull);
+    expect(progress, isEmpty);
+  });
+
   test('自动择优用 man=no 取官方默认版本，并带上时长与专辑 id', () async {
     final requests = <RequestOptions>[];
     respondOverride = (options) {
@@ -278,6 +347,80 @@ void main() {
     expect(searches.single['man'], 'yes');
     expect(searches.single['keywords'], '歌名 歌手');
     expect(searches.single['duration'], 180000);
+  });
+
+  test('Saver 默认在线路径消费首包：KRC 未回时先展示 LRC，最终更新为完整 KRC', () async {
+    const lrcText = '[00:01.00]首包进度歌词\n[00:03.00]第二句';
+    const krcText = '[1000,2000]<0,1000,0>首<1000,1000,0>句';
+    final Completer<(int, Object?)> slowKrc = Completer<(int, Object?)>();
+    respondOverride = (options) {
+      if (options.path == KugouEndpoints.searchLyric) {
+        return (200, {
+          'candidates': [
+            {'id': 'main', 'accesskey': 'key'},
+          ],
+        });
+      }
+      if (options.path == KugouEndpoints.lyric) {
+        if (options.queryParameters['fmt'] == 'krc') return slowKrc.future;
+        return (200, {
+          'data': {
+            'content': 'RAW_LRC',
+            'decodeContent': lrcText,
+          },
+        });
+      }
+      return (HttpStatus.notFound, const <String, Object?>{});
+    };
+    final controller = SaverLyricsController(api: client);
+    final Completer<void> ready = Completer<void>();
+    controller.addListener(() {
+      if (controller.status == SaverLyricsStatus.ready && !ready.isCompleted) {
+        ready.complete();
+      }
+    });
+    final Future<void> load = controller.load(
+      const Song(
+        id: 'hash-progress',
+        title: '首包测试歌曲',
+        artist: '测试歌手',
+        album: '测试专辑',
+        duration: Duration(minutes: 4),
+        isOnline: true,
+      ),
+    );
+
+    try {
+      await ready.future.timeout(const Duration(seconds: 2));
+      expect(slowKrc.isCompleted, isFalse, reason: 'KRC 尚未返回，最终结果仍在等待');
+      expect(controller.status, SaverLyricsStatus.ready);
+      expect(controller.isLoading, isFalse);
+      expect(controller.lines.map((line) => line.text), <String>[
+        '首包进度歌词',
+        '第二句',
+      ]);
+      expect(controller.lines.first.startTime, 1000);
+      expect(controller.hasWordTiming, isFalse);
+
+      slowKrc.complete((200, {
+        'data': {
+          'content': 'RAW_KRC',
+          'decodeContent': krcText,
+        },
+      }));
+      await load.timeout(const Duration(seconds: 2));
+
+      expect(controller.status, SaverLyricsStatus.ready);
+      expect(controller.lines.map((line) => line.text), <String>['首句']);
+      expect(controller.hasWordTiming, isTrue);
+      expect(controller.error, isNull);
+    } finally {
+      if (!slowKrc.isCompleted) {
+        slowKrc.complete((HttpStatus.serviceUnavailable, const <String, Object?>{}));
+      }
+      controller.dispose();
+      await load.then<void>((_) {}, onError: (Object _) {});
+    }
   });
 }
 

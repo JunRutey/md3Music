@@ -70,6 +70,16 @@ class _LyricFailureTracker {
   }
 }
 
+/// 按给定优先级返回首个含可见字符的歌词文本；空串/纯空白视作缺失。
+String? _firstNonBlankLyricText(Iterable<Object?> values) {
+  for (final Object? value in values) {
+    if (value == null) continue;
+    final String text = value.toString();
+    if (text.trim().isNotEmpty) return text;
+  }
+  return null;
+}
+
 class KugouApiClient {
   static final KugouApiClient _instance = KugouApiClient._internal();
 
@@ -2327,15 +2337,10 @@ class KugouApiClient {
     }
   }
 
+  /// 与 [KugouLyric.displayLyric] 使用同一口径：只有主歌词存在非空白正文才算
+  /// 可用。仅带翻译/罗马音或解码结果全为空白时，不能单独发布为可用歌词。
   bool _hasLyricText(KugouLyric? lyric) =>
-      lyric != null &&
-      <String?>[
-        lyric.content,
-        lyric.decodedContent,
-        lyric.decodedKrcContent,
-        lyric.translatedContent,
-        lyric.romaContent,
-      ].any((text) => text != null && text.trim().isNotEmpty);
+      lyric != null && lyric.displayLyric.isNotEmpty;
 
   /// 抽取的私有方法：发起单个歌词下载请求，返回响应中的 data 节点。
   /// 任何异常都吞掉返回 null，确保并发场景下单个请求失败不影响另一个。
@@ -2535,19 +2540,16 @@ class KugouApiClient {
     final lrcLyric = lrcJson != null ? KugouLyric.fromJson(lrcJson) : null;
     final krcLyric = krcJson != null ? KugouLyric.fromJson(krcJson) : null;
 
-    // KRC 明文：优先用专用字段，否则把 KRC 响应的 decodeContent 当作 KRC 明文
-    String? krcContent;
-    if (krcJson != null) {
-      final explicitKrc =
-          krcJson['decodeKrcContent'] ??
-          krcJson['decoded_krc_content'] ??
-          krcJson['krcContent'];
-      if (explicitKrc != null) {
-        krcContent = explicitKrc.toString();
-      } else if (krcJson['decodeContent'] != null) {
-        krcContent = krcJson['decodeContent'].toString();
-      }
-    }
+    // KRC 明文：优先用专用字段，否则把 KRC 响应的 decodeContent 当作 KRC 明文。
+    // 解码失败的空串/纯空白一律规范化成 null，让 displayLyric 能降级到有效 LRC。
+    final String? krcContent = krcJson == null
+        ? null
+        : _firstNonBlankLyricText(<Object?>[
+            krcJson['decodeKrcContent'],
+            krcJson['decoded_krc_content'],
+            krcJson['krcContent'],
+            krcJson['decodeContent'],
+          ]);
 
     // 从 KRC [language:] 字段提取翻译和罗马音（酷狗翻译只在 KRC 里，LRC 接口无翻译）
     // 格式：[language:<base64>] 解码后是 JSON：
@@ -2570,14 +2572,18 @@ class KugouApiClient {
       romaLrc = null;
     }
 
-    final merged = KugouLyric(
-      content: lrcLyric?.content ?? krcLyric?.content ?? '',
+    return KugouLyric(
+      content:
+          _firstNonBlankLyricText(<Object?>[
+            lrcLyric?.content,
+            krcLyric?.content,
+          ]) ??
+          '',
       decodedContent: lrcLyric?.decodedContent,
       decodedKrcContent: krcContent,
       translatedContent: translationLrc,
       romaContent: romaLrc,
     );
-    return merged;
   }
 
   /// 从 KRC 明文中同时提取翻译和罗马音，各自合成 LRC 格式返回。

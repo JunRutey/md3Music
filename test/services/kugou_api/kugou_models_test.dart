@@ -98,6 +98,71 @@ void main() {
       expect(lyric.displayLrcLyric, isNull);
       expect(lyric.displayKrcLyric, isNull);
     });
+
+    test('空白 KRC 解码字段规范化为 null，displayLyric 降级到有效 LRC', () {
+      const lrcText = '[00:01.00]Hello LRC';
+      for (final blank in <String>['', '   ', '\n\t ', '\u00A0\n ']) {
+        final lyric = KugouLyric.fromJson(<String, dynamic>{
+          'content': 'BASE64_RAW',
+          'decodeContent': lrcText,
+          'decodeKrcContent': blank,
+        });
+
+        expect(lyric.decodedKrcContent, isNull, reason: '空白 KRC 应视为缺失');
+        expect(lyric.decodedContent, lrcText);
+        expect(lyric.displayKrcLyric, isNull);
+        expect(lyric.displayLrcLyric, lrcText);
+        expect(lyric.displayLyric, lrcText);
+      }
+    });
+
+    test('fromJson 在同类候选字段间跳过空白，选择首个非空白值', () {
+      const lrcText = '[00:01.00]decoded_content LRC';
+      const krcText = '[1000,2000]<0,1000,0>decoded_krc_content';
+      final lrcFallback = KugouLyric.fromJson(<String, dynamic>{
+        'content': 'BASE64_RAW',
+        'decodeContent': '\n\t ',
+        'decoded_content': lrcText,
+        'decodeKrcContent': ' \u00A0 ',
+        'decoded_krc_content': '\n',
+      });
+
+      expect(lrcFallback.decodedContent, lrcText);
+      expect(lrcFallback.decodedKrcContent, isNull);
+      expect(lrcFallback.displayLyric, lrcText);
+
+      final krcFallback = KugouLyric.fromJson(<String, dynamic>{
+        'content': 'BASE64_RAW',
+        'decodeContent': lrcText,
+        'decodeKrcContent': '   ',
+        'decoded_krc_content': krcText,
+      });
+
+      expect(krcFallback.decodedKrcContent, krcText);
+      expect(krcFallback.displayKrcLyric, krcText);
+      expect(krcFallback.displayLyric, krcText);
+    });
+
+    test('直接构造的空白解码结果不遮蔽有效 LRC 或原始正文', () {
+      const lrcText = '[00:01.00]直接构造 LRC';
+      final withLrc = KugouLyric(
+        content: 'RAW',
+        decodedContent: lrcText,
+        decodedKrcContent: ' \n\t ',
+      );
+      expect(withLrc.displayKrcLyric, isNull);
+      expect(withLrc.displayLrcLyric, lrcText);
+      expect(withLrc.displayLyric, lrcText);
+
+      final rawOnly = KugouLyric(
+        content: lrcText,
+        decodedContent: '\u00A0',
+        decodedKrcContent: '\n',
+      );
+      expect(rawOnly.displayKrcLyric, isNull);
+      expect(rawOnly.displayLrcLyric, isNull);
+      expect(rawOnly.displayLyric, lrcText);
+    });
   });
 
   group('KugouLoginAccount.fromJson', () {

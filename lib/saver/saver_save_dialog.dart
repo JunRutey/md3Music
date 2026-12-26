@@ -189,6 +189,7 @@ class _SaverSaveDialogState extends State<SaverSaveDialog> {
     final selectable = option.selectable && spec != null;
     final selected = selectable && _selectedQuality == option.quality;
     final detail = option.detailText;
+    final probeGuidance = option.probeGuidance;
     final dspNotice = option.dspNotice ??
         (spec?.requiresClientDsp == true
             ? KugouDownloadQuality.dspRawDecodeNotice
@@ -257,6 +258,20 @@ class _SaverSaveDialogState extends State<SaverSaveDialog> {
                         height: 1.35,
                       ),
                     ),
+                    if (!selectable && probeGuidance != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        probeGuidance,
+                        key: ValueKey<String>(
+                          'saver-download-probe-guidance-${option.quality}',
+                        ),
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.tertiary,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
                     if (selectable && dspNotice != null) ...[
                       const SizedBox(height: 4),
                       Text(

@@ -9,6 +9,26 @@ import '../services/kugou_api/kugou_identity.dart';
 import '../services/kugou_api/kugou_models.dart';
 import 'saver_auth.dart';
 
+/// 登录成功后的提示文案：只陈述凭证状态，不承诺所有档位可下载。
+String saverLoginSuccessMessage({
+  required bool hasVipToken,
+  required KugouIdentity identity,
+}) {
+  return hasVipToken
+      ? '登录成功（${identity.label}）：VIP 凭证已就绪；实际可下载档位以歌曲核验为准'
+      : '登录成功（${identity.label}），但未取得 VIP 凭证；请退出登录后改用手机验证码登录';
+}
+
+/// 账号面板的 VIP 状态说明：凭证就绪不等于任何歌曲、任何档位都可下载。
+String saverVipCredentialStatusText({
+  required bool refreshing,
+  required bool vipReady,
+}) {
+  if (refreshing) return '正在同步 VIP 凭证…';
+  if (vipReady) return 'VIP 凭证已就绪；实际可下载档位以歌曲核验为准';
+  return '未取得 VIP 凭证；请刷新重试，或退出后改用手机验证码登录';
+}
+
 String? _credentialText(dynamic value) {
   if (value == null) return null;
   final text = value.toString();
@@ -517,6 +537,12 @@ class _SaverLoginPageState extends State<SaverLoginPage> {
                         const SizedBox(height: 10),
                         Text(
                           '标准版不提供概念版专属功能；切换身份后需重新获取验证码或扫码。',
+                          style: textTheme.bodySmall?.copyWith(color: scheme.onSecondaryContainer),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '蝰蛇母带通常需要标准版 SVIP 权益；概念版最高常规档位为 Hi-Res，'
+                          '实际可下载档位以歌曲核验为准。切换身份需重新验证，不能复用旧身份凭证。',
                           style: textTheme.bodySmall?.copyWith(color: scheme.onSecondaryContainer),
                         ),
                       ],

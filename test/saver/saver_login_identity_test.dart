@@ -236,6 +236,28 @@ void main() {
       await _disposeLoginPage(tester);
     });
 
+    testWidgets('登录页说明蝰蛇母带需标准版 SVIP 且切换需重新验证', (tester) async {
+      await _pumpLoginPage(tester, auth: auth);
+
+      expect(
+        find.textContaining('蝰蛇母带通常需要标准版 SVIP 权益'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('概念版最高常规档位为 Hi-Res'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('实际可下载档位以歌曲核验为准'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('切换身份需重新验证，不能复用旧身份凭证'),
+        findsOneWidget,
+      );
+      await _disposeLoginPage(tester);
+    });
+
     testWidgets('当前生效身份为标准版时默认选中标准版', (tester) async {
       await client.setLoginCookies(
         'token-std',

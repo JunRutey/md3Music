@@ -1429,29 +1429,43 @@ class KugouLyric {
       content: _str(
         json['content'] ?? json['lrcContent'] ?? json['lyrics'] ?? '',
       ),
-      decodedContent: _strNull(
-        json['decodeContent'] ?? json['decoded_content'] ?? json['lrcContent'],
-      ),
+      // 解码失败时 Rust 内核可能写入空串或纯空白 decodeContent；不能让它遮蔽
+      // 后续字段或有效的另一种格式，统一规范化为 null 并取首个非空白候选。
+      decodedContent: _firstNonBlankText(<Object?>[
+        json['decodeContent'],
+        json['decoded_content'],
+        json['lrcContent'],
+      ]),
       // KRC 明文（Node 侧解码后），多字段名降级以兼容不同上游
-      decodedKrcContent: _strNull(
-        json['decodeKrcContent'] ??
-            json['decoded_krc_content'] ??
-            json['krcContent'],
-      ),
+      decodedKrcContent: _firstNonBlankText(<Object?>[
+        json['decodeKrcContent'],
+        json['decoded_krc_content'],
+        json['krcContent'],
+      ]),
       translatedContent: _strNull(
         json['translated_content'] ?? json['trans'] ?? json['lrcContentChi'],
       ),
     );
   }
 
-  /// 优先返回 KRC 明文（逐字），降级 LRC 明文，最后降级原始 content
-  String get displayLyric => decodedKrcContent ?? decodedContent ?? content;
+  /// 按 KRC 明文（逐字）→ LRC 明文 → 原始 content 的顺序返回首个非空白正文。
+  ///
+  /// 不能使用 `??`：解码失败留下的空串或纯空白不是有效歌词，必须继续降级，
+  /// 否则有效的 LRC 会被空的 KRC 解码结果遮蔽。直接构造的实例也走同一规则。
+  String get displayLyric =>
+      _firstNonBlankText(<String?>[
+        decodedKrcContent,
+        decodedContent,
+        content,
+      ]) ??
+      '';
 
-  /// 仅返回 KRC 明文（可空）
-  String? get displayKrcLyric => decodedKrcContent;
+  /// 仅返回非空白的 KRC 明文（不可用时为 null，便于调用方继续降级）。
+  String? get displayKrcLyric =>
+      _firstNonBlankText(<String?>[decodedKrcContent]);
 
-  /// 仅返回 LRC 明文（可空）
-  String? get displayLrcLyric => decodedContent;
+  /// 仅返回非空白的 LRC 明文（不可用时为 null，便于调用方继续降级）。
+  String? get displayLrcLyric => _firstNonBlankText(<String?>[decodedContent]);
 
   /// 仅返回罗马音 LRC 明文（可空）
   String? get displayRomaLyric => romaContent;
@@ -1912,6 +1926,16 @@ class KugouPlaylistSongs {
 }
 
 String _str(dynamic v) => v?.toString() ?? '';
+
+/// 返回首个含可见字符的文本；空串、换行/空格/NBSP-only 均视作缺失。
+String? _firstNonBlankText(Iterable<Object?> values) {
+  for (final Object? value in values) {
+    if (value == null) continue;
+    final String text = value.toString();
+    if (text.trim().isNotEmpty) return text;
+  }
+  return null;
+}
 
 String _cleanName(dynamic v) {
   final raw = v?.toString() ?? '';

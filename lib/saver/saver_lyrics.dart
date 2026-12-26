@@ -2,12 +2,21 @@ import 'package:flutter/foundation.dart';
 
 import '../data/models/song.dart';
 import '../services/kugou_api/kugou_api_client.dart';
+import '../services/kugou_api/kugou_models.dart';
 import '../services/kugou_api/lyric_lookup_result.dart';
 import '../widgets/apple_lyrics/models/lyric_line.dart';
 import '../widgets/apple_lyrics/parsers/lyric_parser_chain.dart';
 
 /// 播放页歌词加载器。测试或自定义歌词源可通过它替换默认的酷狗接口。
 typedef SaverLyricsLoader = Future<LyricLookupResult> Function(Song song);
+
+/// 可上报首包进度的歌词加载器；[onProgress] 可能在最终结果完成前多次调用。
+/// 现有 [SaverLyricsLoader] 签名保持不变，自定义/测试可选用本类型注入进度。
+typedef SaverLyricsProgressLoader =
+    Future<LyricLookupResult> Function(
+      Song song,
+      void Function(KugouLyric lyric) onProgress,
+    );
 
 /// 保存器播放页歌词状态。
 enum SaverLyricsStatus { idle, loading, ready, empty, error }
@@ -18,9 +27,17 @@ enum SaverLyricsStatus { idle, loading, ready, empty, error }
 /// Provider/Theme。每次 [load] 都会递增代次号：切歌、[clear] 或 [dispose] 之后，
 /// 在途旧请求即使迟到返回也会被丢弃，不会覆盖当前歌曲的歌词状态。
 class SaverLyricsController extends ChangeNotifier {
-  SaverLyricsController({KugouApiClient? api, SaverLyricsLoader? loader})
-    : _api = api,
-      _loader = loader;
+  SaverLyricsController({
+    KugouApiClient? api,
+    SaverLyricsLoader? loader,
+    SaverLyricsProgressLoader? progressLoader,
+  }) : assert(
+         loader == null || progressLoader == null,
+         'loader 与 progressLoader 不能同时注入',
+       ),
+       _api = api,
+       _loader = loader,
+       _progressLoader = progressLoader;
 
   /// 网络/接口临时失败时的用户可见文案（可重试）。
   static const String networkErrorMessage = '歌词加载失败，请检查网络后重试';
@@ -42,6 +59,7 @@ class SaverLyricsController extends ChangeNotifier {
 
   final KugouApiClient? _api;
   final SaverLyricsLoader? _loader;
+  final SaverLyricsProgressLoader? _progressLoader;
 
   /// 默认客户端延迟到真正需要查询接口时才创建，注入 loader 的测试不会触碰它。
   KugouApiClient? _client;
@@ -57,6 +75,9 @@ class SaverLyricsController extends ChangeNotifier {
   bool _hasRoma = false;
   bool _disposed = false;
   int _generation = 0;
+
+  /// 仅当前代次且最终结果尚未到达时接受首包进度，防止迟到进度覆盖完整歌词。
+  int? _progressGeneration;
 
   SaverLyricsStatus get status => _status;
 
@@ -83,7 +104,12 @@ class SaverLyricsController extends ChangeNotifier {
 
   bool get isLoading => _status == SaverLyricsStatus.loading;
 
-  Future<LyricLookupResult> _lookup(Song song) {
+  Future<LyricLookupResult> _lookup(
+    Song song, {
+    required void Function(KugouLyric lyric) onProgress,
+  }) {
+    final SaverLyricsProgressLoader? progressLoader = _progressLoader;
+    if (progressLoader != null) return progressLoader(song, onProgress);
     final SaverLyricsLoader? loader = _loader;
     if (loader != null) return loader(song);
     final KugouApiClient client = _client ??= _api ?? KugouApiClient();
@@ -93,6 +119,7 @@ class SaverLyricsController extends ChangeNotifier {
       songName: song.displayName,
       durationMs: song.duration.inMilliseconds,
       albumAudioId: song.albumAudioId,
+      onProgress: onProgress,
     );
   }
 
@@ -110,6 +137,10 @@ class SaverLyricsController extends ChangeNotifier {
 
   /// 加载指定歌曲的歌词。任何网络/解析异常都会转成可重试的错误态，不会向外抛出。
   ///
+  /// 默认在线路径会把客户端首包 [KugouApiClient.getLyricResult] 的 `onProgress`
+  /// 接到本控制器：首个可解析且带时间轴的进度立即进入 ready，后续完整结果仍会
+  /// 按最新内容覆盖。异常进度直接忽略，不打断最终结果。
+  ///
   /// 返回的 Future 在本次查询被处理或被更新的代次取代后完成，调用方可以 await，
   /// 也可以不等待（面板内部即不等待）。
   Future<void> load(Song song) async {
@@ -122,18 +153,24 @@ class SaverLyricsController extends ChangeNotifier {
     _error = null;
     _emptyReason = null;
     _resetDerivedFlags();
+    _progressGeneration = generation;
     _notify();
 
     LyricLookupResult result;
     try {
-      result = await _lookup(song);
+      result = await _lookup(
+        song,
+        onProgress: (KugouLyric lyric) => _applyProgress(lyric, generation),
+      );
     } catch (error) {
       if (!_isCurrent(generation)) return;
+      _progressGeneration = null;
       debugPrint('[SaverLyrics] 歌词加载异常: $error');
       _fail(networkErrorMessage);
       return;
     }
     if (!_isCurrent(generation)) return;
+    _progressGeneration = null;
     _applyResult(result);
   }
 
@@ -157,6 +194,7 @@ class SaverLyricsController extends ChangeNotifier {
     _error = null;
     _emptyReason = null;
     _resetDerivedFlags();
+    _progressGeneration = null;
     _notify();
   }
 
@@ -214,11 +252,41 @@ class SaverLyricsController extends ChangeNotifier {
       _fail(invalidMessage);
       return;
     }
-    // displayLyric：KRC 明文优先，降级 LRC 明文，最后降级原始 content。
+    final _ParsedLyricContent parsed = _parseLyricContent(lyric);
+    if (!parsed.isUsable) {
+      if (parsed.failure == _LyricParseFailure.blank) {
+        _empty(blankReason);
+      } else {
+        _fail(parseFailureMessage);
+      }
+      return;
+    }
+    _showLines(parsed.lines);
+    _notify();
+  }
+
+  /// 消费客户端首包进度。
+  ///
+  /// 仅当前代次、最终结果到达前生效；解析失败/空白/无时间轴的进度一律忽略，
+  /// 不清空也不改动现有 loading 或已展示歌词。有效进度立即进入 ready 并通知。
+  void _applyProgress(KugouLyric lyric, int generation) {
+    if (_progressGeneration != generation || !_isCurrent(generation)) return;
+    if (_status != SaverLyricsStatus.loading &&
+        _status != SaverLyricsStatus.ready) {
+      return;
+    }
+    final _ParsedLyricContent parsed = _parseLyricContent(lyric);
+    if (!parsed.isUsable) return;
+    _showLines(parsed.lines);
+    _notify();
+  }
+
+  /// 使用统一解析链得到可展示的带时间轴正文；不改动控制器状态。
+  _ParsedLyricContent _parseLyricContent(KugouLyric lyric) {
+    // displayLyric：首个非空白 KRC 明文 → LRC 明文 → 原始 content。
     final String raw = lyric.displayLyric;
     if (!_hasVisibleText(raw)) {
-      _empty(blankReason);
-      return;
+      return const _ParsedLyricContent(failure: _LyricParseFailure.blank);
     }
 
     LyricFormat format = LyricFormat.plaintext;
@@ -232,27 +300,33 @@ class SaverLyricsController extends ChangeNotifier {
       );
     } catch (error) {
       debugPrint('[SaverLyrics] 歌词解析异常: $error');
-      _fail(parseFailureMessage);
-      return;
+      return const _ParsedLyricContent(
+        failure: _LyricParseFailure.unparseable,
+      );
     }
 
     // 在线歌词必须是带时间轴的 KRC/LRC/TTML。解析链对无法识别的文本会降级为
     // 纯文本（所有行 startTime=0），在这里按「解析失败」处理，避免整段文字
     // 在播放过程中失去同步语义。
     if (format == LyricFormat.plaintext) {
-      _fail(parseFailureMessage);
-      return;
+      return const _ParsedLyricContent(
+        failure: _LyricParseFailure.unparseable,
+      );
     }
 
     final List<LyricLine> visible = parsed
         .where((LyricLine line) => _hasVisibleText(line.text))
         .toList(growable: false);
     if (visible.isEmpty) {
-      _empty(blankReason);
-      return;
+      return const _ParsedLyricContent(failure: _LyricParseFailure.blank);
     }
+    return _ParsedLyricContent(
+      lines: List<LyricLine>.unmodifiable(visible),
+    );
+  }
 
-    _lines = List<LyricLine>.unmodifiable(visible);
+  void _showLines(List<LyricLine> visible) {
+    _lines = visible;
     _status = SaverLyricsStatus.ready;
     _error = null;
     _emptyReason = null;
@@ -264,7 +338,6 @@ class SaverLyricsController extends ChangeNotifier {
       (LyricLine line) =>
           _hasVisibleText(line.roma) || line.hasWordPronunciation,
     );
-    _notify();
   }
 
   void _empty(String reason) {
@@ -296,6 +369,21 @@ class SaverLyricsController extends ChangeNotifier {
     _error = null;
     _emptyReason = null;
     _resetDerivedFlags();
+    _progressGeneration = null;
     super.dispose();
   }
+}
+
+enum _LyricParseFailure { blank, unparseable }
+
+class _ParsedLyricContent {
+  const _ParsedLyricContent({
+    this.lines = const <LyricLine>[],
+    this.failure,
+  });
+
+  final List<LyricLine> lines;
+  final _LyricParseFailure? failure;
+
+  bool get isUsable => failure == null;
 }

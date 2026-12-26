@@ -10,6 +10,11 @@ on:
         required: false
         type: string
         default: ''
+      package_version:
+        description: '可选：覆盖 MSI 文件名与 ProductVersion（留空 = 读取 pubspec.yaml）'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -78,7 +83,7 @@ jobs:
       - name: Package x64 MSI
         shell: pwsh
         run: |
-          ./scripts/tasks/windows.ps1 -PackageOnly -NoPause -OutDir build/msi
+          ./scripts/tasks/windows.ps1 -PackageOnly -NoPause -OutDir build/msi -PackageVersion '${{ inputs.package_version }}'
 
       - name: Verify MSI via silent install, layout check and uninstall
         shell: pwsh

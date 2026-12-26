@@ -541,6 +541,10 @@ void main() {
       expect(tape.reason, 'probe_not_obtainable');
       expect(tape.statusText, '当前账号未取得此档位的完整音频');
       expect(tape.statusText, isNot(contains('上游未返回')));
+      expect(tape.probeGuidance, KugouDownloadQuality.viperTapeProbeGuidance);
+      expect(tape.probeGuidance, contains('标准版 SVIP'));
+      expect(tape.probeGuidance, contains('Hi-Res'));
+      expect(probed.optionFor('high')!.probeGuidance, isNull);
       expect(probed.tiersNeedingEntitlementProbe, isEmpty);
       expect(probed.downloadOptions.length, 5);
     });
@@ -597,6 +601,76 @@ void main() {
       final q320 = probed.optionFor('320')!;
       expect(q320.reason, 'available');
       expect(q320.selectable, isTrue);
+    });
+
+    test('母带探针失败但已有可获取档位时保留已有项，并补充所需权益与身份引导', () {
+      final caps = KugouQualityCapabilities.parse(
+        _respWithQualityVip([
+          {
+            'quality': 'viper_tape',
+            'exists': 1,
+            'need_vip': 1,
+            'require_vip_type': 'suvip',
+          },
+          {'quality': 'high', 'exists': 1, 'obtainable': 1},
+          {'quality': 'flac', 'exists': 1, 'obtainable': 1},
+        ]),
+        'abc',
+      );
+      expect(caps.hasSelectable, isTrue);
+      expect(caps.tiersNeedingEntitlementProbe, ['viper_tape']);
+
+      // 母带探针没有拿到完整音频：不得把已有可选项降级，也不得虚构母带可获取。
+      final probed = caps.withProbedObtainability(const <String>{});
+      expect(probed.source, 'quality_vip+url_probe');
+      expect(
+        probed.selectableOptions.map((o) => o.quality).toList(),
+        ['high', 'flac'],
+      );
+      expect(probed.bestDownloadable, 'high');
+      expect(probed.optionFor('high')!.reason, 'available');
+      expect(probed.optionFor('flac')!.reason, 'available');
+
+      final tape = probed.optionFor('viper_tape')!;
+      expect(tape.selectable, isFalse);
+      expect(tape.obtainable, isFalse);
+      expect(tape.reason, 'probe_not_obtainable');
+      expect(tape.statusText, '当前账号未取得此档位的完整音频（需 超级 VIP）');
+      expect(tape.probeGuidance, KugouDownloadQuality.viperTapeProbeGuidance);
+      expect(tape.probeGuidance, contains('标准版 SVIP'));
+      expect(tape.probeGuidance, contains('概念版最高常规档位为 Hi-Res'));
+      expect(tape.probeGuidance, contains('以本歌曲核验结果为准'));
+      expect(probed.optionFor('high')!.probeGuidance, isNull);
+      expect(probed.optionFor('flac')!.probeGuidance, isNull);
+    });
+
+    test('上游已明确不可获取的母带只提示所需权益，不显示探针身份引导', () {
+      final caps = KugouQualityCapabilities.parse(
+        _respWithQualityVip([
+          {
+            'quality': 'viper_tape',
+            'exists': 1,
+            'obtainable': 0,
+            'need_vip': 1,
+            'require_vip_type': 'suvip',
+          },
+          {'quality': 'high', 'exists': 1, 'obtainable': 1},
+        ]),
+        'abc',
+      );
+      expect(caps.tiersNeedingEntitlementProbe, isEmpty);
+      final tape = caps.optionFor('viper_tape')!;
+      expect(tape.selectable, isFalse);
+      expect(tape.reason, 'not_obtainable');
+      expect(tape.statusText, '当前账号不可获取此档位（需 超级 VIP）');
+      expect(tape.probeGuidance, isNull);
+
+      final probed = caps.withProbedObtainability({'viper_tape'});
+      final stillDenied = probed.optionFor('viper_tape')!;
+      expect(stillDenied.reason, 'not_obtainable');
+      expect(stillDenied.selectable, isFalse);
+      expect(stillDenied.probeGuidance, isNull);
+      expect(probed.optionFor('high')!.selectable, isTrue);
     });
   });
 }
