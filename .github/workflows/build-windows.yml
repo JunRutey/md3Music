@@ -58,7 +58,7 @@ jobs:
             test/modules/update/github_release_client_test.dart `
             test/modules/update/windows_update_service_test.dart `
             test/modules/update/windows_update_dialog_test.dart
-          flutter build windows --release --dart-define=APP_VERSION=ci-${{ github.sha }} --dart-define=MD3_RENDER_ENGINE=impeller
+          flutter build windows --release --dart-define=APP_VERSION=${{ inputs.package_version != '' && inputs.package_version || format('ci-{0}', github.sha) }} --dart-define=MD3_RENDER_ENGINE=impeller ${{ inputs.package_version != '' && format('--build-name={0}', inputs.package_version) || '' }}
 
       - name: Copy prebuilt DLL to Release
         shell: pwsh
