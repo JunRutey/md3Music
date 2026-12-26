@@ -4,6 +4,7 @@ name: Debug Build & Test
 # - build_type=debug：保留调试符号供 logcat / ADB 测试。
 # - build_type=release：开混淆并上传符号表，仅上传 artifact（不创建 GitHub Release）。
 # - Rust 内核来自上游 kugou-api-core Release 的预编译 .so（默认最新发行版，可指定 tag）。
+# - 只构建标准包名 com.md3music.md3music（lite flavor / arm64-v8a / Impeller）。
 
 on:
   workflow_dispatch:
@@ -16,15 +17,6 @@ on:
           - debug
           - release
         default: 'debug'
-      packages:
-        description: '构建哪些安装包'
-        required: true
-        type: choice
-        options:
-          - all
-          - lite
-          - apple-music
-        default: 'all'
       kernel_version:
         description: '上游 kugou-api-core Release tag（留空 = 最新发行版）'
         required: false
@@ -40,36 +32,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  prepare:
-    name: Select package matrix
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.m.outputs.matrix }}
-    steps:
-      - id: m
-        shell: bash
-        env:
-          PACKAGES: ${{ inputs.packages }}
-        run: |
-          case "$PACKAGES" in
-            all) items='[{"package":"lite","application_id":"com.md3music.md3music","flavor_cn":"精简版"},{"package":"apple-music","application_id":"com.apple.android.music","flavor_cn":"随身听兼容版"}]' ;;
-            lite) items='[{"package":"lite","application_id":"com.md3music.md3music","flavor_cn":"精简版"}]' ;;
-            apple-music) items='[{"package":"apple-music","application_id":"com.apple.android.music","flavor_cn":"随身听兼容版"}]' ;;
-            *) echo "::error::未知 packages：$PACKAGES"; exit 1 ;;
-          esac
-          echo "matrix=$items" >> "$GITHUB_OUTPUT"
-
   build-debug:
-    needs: prepare
-    name: Build Android ${{ matrix.package }} ${{ inputs.build_type == 'release' && 'Release' || 'Debug' }} APK
+    name: Build Android ${{ inputs.build_type == 'release' && 'Release' || 'Debug' }} APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      # 顺序构建，避免两个 Gradle 进程同时冷启动拉依赖触发 Maven Central 429。
-      max-parallel: 1
-      matrix:
-        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -133,8 +99,8 @@ jobs:
       - name: Flutter build APK
         env:
           BUILD_TYPE: ${{ inputs.build_type }}
-          APPLICATION_ID: ${{ matrix.application_id }}
-          PACKAGE: ${{ matrix.package }}
+          APPLICATION_ID: com.md3music.md3music
+          PACKAGE: lite
         run: |
           set -euo pipefail
           obfuscate_args=()
@@ -161,7 +127,7 @@ jobs:
       - name: Rename APK to Chinese display name
         env:
           BUILD_TYPE: ${{ inputs.build_type }}
-          FLAVOR_CN: ${{ matrix.flavor_cn }}
+          FLAVOR_CN: 精简版
         run: |
           set -euo pipefail
           apk_dir="build/app/outputs/flutter-apk"
@@ -178,7 +144,7 @@ jobs:
 
       - name: Verify APK
         env:
-          APPLICATION_ID: ${{ matrix.application_id }}
+          APPLICATION_ID: com.md3music.md3music
           BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           set -euo pipefail
@@ -218,7 +184,7 @@ jobs:
         if: ${{ !cancelled() && env.APK_FILE != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: MD3音乐-${{ env.FLAVOR_CN }}-${{ inputs.build_type }}
+          name: MD3音乐-精简版-${{ inputs.build_type }}
           path: build/app/outputs/flutter-apk/${{ env.APK_FILE }}
           if-no-files-found: error
           retention-days: 7
@@ -227,7 +193,7 @@ jobs:
         if: inputs.build_type == 'release'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: obfuscation-symbols-${{ matrix.package }}
+          name: obfuscation-symbols-lite
           path: |
             build/symbols/
             build/app/outputs/mapping/**/mapping.txt

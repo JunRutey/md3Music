@@ -6,7 +6,7 @@
 >
 > GitHub Actions 工作流已精简为 4 个职责互不重叠的流程：
 > - `Android Release`（`.github/workflows/android-release.yml`）：唯一正式发版入口，推送 `v*` 标签时构建 **标准 arm64-v8a APK + Windows x64 MSI** 并发布 GitHub Release；手动触发默认只构建并上传 Actions artifacts（`publish_release=true` 才发布 Release），两个平台都构建成功后才允许发布。正式签名使用持久密钥（`SIGNING_KEYSTORE_BASE64` 等四个 Secrets 注入），证书 SHA-256：`03:3C:57:9F:09:22:DC:C9:96:3F:76:DF:6F:1B:F1:86:DB:B7:33:23:5F:FA:D7:B6:2B:1A:00:8E:AF:F3:DD:99`。
-> - `Debug Build & Test`（`.github/workflows/debug-build.yml`）：手动测试包构建（`debug` / `release`，`lite` / `apple-music` / `all`），只上传 Actions artifact。
+> - `Debug Build & Test`（`.github/workflows/debug-build.yml`）：手动测试包构建（`debug` / `release`，标准包名 arm64-v8a APK），只上传 Actions artifact。
 > - `Build Windows (MSI)`（`.github/workflows/build-windows.yml`）：手动 Windows x64 MSI 安装包构建。
 > - `Stability Checks`（`.github/workflows/stability-checks.yml`）：推送 / PR / 手动运行的 PowerShell、Flutter 与 JVM 回归测试。
 >
@@ -248,7 +248,7 @@ flutter run
 powershell -ExecutionPolicy Bypass -File .\scripts\tasks\android.ps1
 ```
 
-该脚本只支持 `arm64-v8a`（`-Abi` 仅接受 `arm64-v8a`），默认构建标准版（内部 flavor `lite`）及随身听兼容版两个 arm64 APK，输出到 `build\app\outputs\flutter-apk\`；默认不构建 3D 封面和端侧分离版本。
+该脚本只支持 `arm64-v8a`（`-Abi` 仅接受 `arm64-v8a`），默认构建标准版（内部 flavor `lite`）的 arm64 APK，输出到 `build\app\outputs\flutter-apk\`；默认不构建 3D 封面和端侧分离版本。
 
 正式发布 CI 固定提供 1 个标准 Android arm64-v8a APK 和 1 个 Windows x64 MSI。请前往 [GitHub Releases](https://github.com/zzyoxml/md3Music/releases/latest) 获取正式发布版本。
 

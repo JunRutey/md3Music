@@ -16,9 +16,6 @@
                    + 端侧分离（tensorflow-lite 运行时 + MSS 模型），需 --dart-define=MD3_FULL=true，
                    仅 arm64-v8a（ORT AAR 只含该 ABI）
     - flavor tv：TV 包（遥控导航 + 排除 3D/USB/歌词推送，仅 arm64-v8a）
-    - Apple Music 兼容包（app-apple-music-arm64-v8a-*.apk）：Vivo 原子随身听按包名识别合作应用，
-                   故基于 lite flavor 再出一份 applicationId=com.apple.android.music 的 arm64 包
-                   （lite flavor 且 ABI 含 arm64 时自动产出，-NoAppleMusic 可跳过）
 
   打包后逐个自检产物内容（jniLibs / 3D 与分离资产是否与 flavor 匹配、包名是否符合预期），
   再把产物命名与正式 CI 对齐（Gradle/Flutter 内部命名不动，见 common.ps1 的
@@ -43,10 +40,6 @@
 .PARAMETER Abi
   仅支持 arm64-v8a（参数保留用于兼容显式传参，其他取值会在参数校验阶段拒绝）。
 
-.PARAMETER NoAppleMusic
-  跳过 Apple Music（Vivo 原子随身听）兼容包。默认在 lite flavor 且 ABI 含 arm64-v8a 时自动产出，
-  与 CI 发布产出一致；调试时可用它省下一次重复构建（每次约 +30~60s）。
-
 .PARAMETER StemModelDir
   端侧分离模型目录（内含 stem/mss-model.tflite）。不填时按以下顺序自动解析：
   $env:MD3_STEM_MODEL_DIR → 本机缓存 %LOCALAPPDATA%\md3music\stem-model →
@@ -69,9 +62,9 @@
   结束时不等待按键（CI/被其他脚本调用时使用）。
 
 .EXAMPLE
-  .\scripts\md3.ps1 android                                   # release：标准版 arm64-v8a + AM 兼容包
+  .\scripts\md3.ps1 android                                   # release：标准版 arm64-v8a
   .\scripts\md3.ps1 android -BuildType debug -Flavor full      # 全功能调试快路径（单包）
-  .\scripts\md3.ps1 android -Flavor lite -Abi arm64-v8a        # 只出 lite arm64 + AM 兼容包
+  .\scripts\md3.ps1 android -Flavor lite -Abi arm64-v8a        # 只出 lite arm64
   .\scripts\md3.ps1 android -Flavor full -RequireStemModel     # 全功能包，缺模型直接失败（发版口径）
   .\scripts\md3.ps1 android -SkipFlutter                       # 只更新 .so
 #>
@@ -83,7 +76,6 @@ param(
     [ValidateSet('release', 'debug')][string]$BuildType = 'release',
     [ValidateSet('both', 'lite', 'full', 'tv')][string]$Flavor = 'lite',
     [ValidateSet('arm64-v8a')][string]$Abi = 'arm64-v8a',
-    [switch]$NoAppleMusic,
     [string]$StemModelDir,
     [string]$StemModelUrl,
     [switch]$RequireStemModel,
@@ -116,7 +108,7 @@ if (Test-Path $script:Md3CommonPath) {
     function Remove-ItemBypass([string]$Path) { if (Test-Path -LiteralPath $Path) { $item = Get-Item -LiteralPath $Path -Force; if ($item -is [System.IO.DirectoryInfo]) { [System.IO.Directory]::Delete($item.FullName, $true) } else { [System.IO.File]::Delete($item.FullName) } } }
     function Get-PubspecVersion { $pub = Get-Content (Join-Path (Get-RepoRoot) 'pubspec.yaml') | Select-String '^version:'; if ($pub) { ($pub.ToString() -replace '^version:\s*', '' -split '\+')[0] } else { '0.0.0' } }
     function Get-ApkDisplayName { param([Parameter(Mandatory)][string]$Abi, [Parameter(Mandatory)][string]$Flavor, [Parameter(Mandatory)][ValidateSet('release','debug')][string]$BuildType, [string]$Version) if (-not $Version) { $Version = Get-PubspecVersion }; $s = if ($BuildType -eq 'debug') { '-debug' } else { '' }; "MD3Music-$Version-$(if ($Flavor -eq 'lite') { 'standard' } else { $Flavor })-$Abi$s.apk" }
-    function Get-ApkDisplayPattern { '^MD3Music-[0-9A-Za-z.+-]+-(standard|lite|full|apple-music|tv)-arm64-v8a(-debug)?\.apk$' }
+    function Get-ApkDisplayPattern { '^MD3Music-[0-9A-Za-z.+-]+-(standard|lite|full|tv)-arm64-v8a(-debug)?\.apk$' }
     function Sync-SettingsSearchIndex { }   # 公开树无 scripts/tools，设置为搜索索引同步为空操作
 }
 
@@ -292,21 +284,12 @@ $wantLite = $Flavor -in @('both', 'lite')
 $wantFull = $Flavor -in @('both', 'full')
 $wantTv       = $Flavor -eq 'tv'
 $abiOf = @{ 'android-arm64' = 'arm64-v8a' }
-# Apple Music 兼容包固定 lite flavor + arm64-v8a（与 CI 发布口径一致）
-$wantAppleMusic = (-not $NoAppleMusic) -and $wantLite -and ($abiTargets -contains 'android-arm64')
 if ($wantTv) {
     Write-Note 'tv 包同为 arm64-v8a'
-}
-if ($NoAppleMusic -and $wantLite -and ($abiTargets -contains 'android-arm64')) {
-    Write-Note '已按要求跳过 Apple Music 兼容包（-NoAppleMusic）'
-}
-elseif ($wantLite -and -not ($abiTargets -contains 'android-arm64')) {
-    Write-Note "-Abi $Abi 不含 arm64-v8a：跳过 Apple Music 兼容包（它只有 arm64 版本）"
 }
 
 # 产物目录（入口固定为 lib/main.dart）
 $outDir      = Join-Path $RepoRoot 'build\app\outputs\flutter-apk'
-$amBackupDir = Join-Path $outDir '.apple-music-backup'
 $target = 'lib/main.dart'
 
 # ---------- 5.5 端侧分离模型解析（仅 full 需要） ----------
@@ -412,28 +395,8 @@ try {
     if ($wantTv) {
         Invoke-Native { flutter build apk $typeFlag --flavor tv --dart-define=MD3_TV=true --split-per-abi --target-platform android-arm64 -t $target 2>&1 | Convert-NativeStream }
     }
-    # Apple Music（Vivo 原子随身听）兼容包：只覆盖 applicationId，namespace / Kotlin 包路径
-    # / MethodChannel 名均不变（见 build.gradle.kts 的 md3ApplicationId 读取）。
-    # flutter 会以「同名 lite 包」覆盖输出，故先备份 → 构建 → 改名为 AM 包 → 恢复备份。
-    if ($wantAppleMusic) {
-        $stdApk = Join-Path $outDir "app-arm64-v8a-lite-$suffix.apk"
-        if (-not (Test-Path -LiteralPath $stdApk)) {
-            Write-Warn "未找到 $(Split-Path -Leaf $stdApk)，跳过 Apple Music 兼容包"
-        } else {
-            New-Item -ItemType Directory -Force -Path $amBackupDir | Out-Null
-            $backup = Join-Path $amBackupDir (Split-Path -Leaf $stdApk)
-            Copy-Item -LiteralPath $stdApk -Destination $backup -Force
-            Write-Host '==> Apple Music 兼容包（lite / arm64-v8a / applicationId=com.apple.android.music）' -ForegroundColor Yellow
-            try {
-                Invoke-Native { flutter build apk $typeFlag --flavor lite --split-per-abi --target-platform android-arm64 --android-project-arg=md3ApplicationId=com.apple.android.music -t $target 2>&1 | Convert-NativeStream }
-                Move-Item -LiteralPath $stdApk -Destination (Join-Path $outDir "app-apple-music-arm64-v8a-$suffix.apk") -Force
-            }
-            finally { Copy-Item -LiteralPath $backup -Destination $stdApk -Force }
-        }
-    }
 }
 finally { Pop-Location }
-if (Test-Path -LiteralPath $amBackupDir) { Remove-ItemBypass $amBackupDir }
 
 # 无需重命名：flutter 产出 app-<abi>-<flavor>-<构建类型>.apk（实测 abi 在前）。
 # 本次期望产出清单：自检与「本次构建」标记都以它为准（而非目录里现存的任意包）
@@ -441,13 +404,12 @@ $expectNames = @()
 if ($wantLite)       { foreach ($t in $abiTargets) { $expectNames += "app-$($abiOf[$t])-lite-$suffix.apk" } }
 if ($wantFull)       { $expectNames += "app-arm64-v8a-full-$suffix.apk" }
 if ($wantTv)         { $expectNames += "app-arm64-v8a-tv-$suffix.apk" }
-if ($wantAppleMusic) { $expectNames += "app-apple-music-arm64-v8a-$suffix.apk" }
 
 # ---------- 6. 产物自检：flavor 与包内容必须匹配 ----------
 # 用 .NET 的 zip 读取（不依赖本机 unzip）逐个断言 jniLibs 与推理资产：
 # full 必须含 onnxruntime so + 两个深度模型 + tflite 运行时 + 分离模型；
 # lite/tv 必须一个都没有（flavor 隔离）。
-# 另用 aapt2 校验包名（Apple Music 兼容包 = com.apple.android.music，其余 = 默认包名）；
+# 另用 aapt2 校验包名（TV 包 = com.md3music.md3music.tv，其余 = 默认包名）；
 # 找不到 aapt2 时降级为「仅内容校验」并给出提示，不阻断打包。
 Write-Step '产物自检'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -514,7 +476,6 @@ foreach ($apk in $produced) {
     $names = Get-ApkEntries $apk.FullName
     $abi = if ($apk.Name -match '-(arm64-v8a)-') { $Matches[1] } else { '' }
     $isFull = $apk.Name -like '*-full-*'
-    $isAm = $apk.Name -like 'app-apple-music-*'
     $isTv = $apk.Name -like 'app-*-tv-*'
     $problems = @()
     if ($names -notcontains "lib/$abi/libkugou_server.so") { $problems += "缺 lib/$abi/libkugou_server.so" }
@@ -535,7 +496,7 @@ foreach ($apk in $produced) {
         # 让 aapt2 提前终止并以非 0 收场，进而污染 $LASTEXITCODE（调用方会误判构建失败）。
         $badging = @(& $Aapt2 dump badging $apk.FullName 2>$null) | Select-Object -First 1
         if ($badging -match "^package: name='([^']+)'") {
-            $wantPkg = if ($isAm) { 'com.apple.android.music' } elseif ($isTv) { 'com.md3music.md3music.tv' } else { 'com.md3music.md3music' }
+            $wantPkg = if ($isTv) { 'com.md3music.md3music.tv' } else { 'com.md3music.md3music' }
             if ($Matches[1] -ne $wantPkg) { $problems += "包名 $($Matches[1])（应为 $wantPkg）" }
         } else { $problems += 'aapt2 未能读出包名' }
     }
@@ -595,8 +556,7 @@ if ($wantFull -or $wantLite) {
 Write-Step '整理产物文件名（与正式 CI 一致）'
 $displayNames = @()
 foreach ($apk in $produced) {
-    $flavorKey = if ($apk.Name -like 'app-apple-music-*') { 'apple-music' }
-                 elseif ($apk.Name -like '*-full-*') { 'full' }
+    $flavorKey = if ($apk.Name -like '*-full-*') { 'full' }
                  elseif ($apk.Name -like 'app-*-tv-*') { 'tv' }
                  else { 'lite' }
     $abiKey = if ($apk.Name -match '-(arm64-v8a)-') { $Matches[1] } else { '' }
@@ -612,7 +572,7 @@ foreach ($apk in $produced) {
 }
 
 # ---------- 8. 清理历史产物 ----------
-# 只保留与正式 CI 一致的发布名（含 Apple Music 兼容包）；中文名 / 无 flavor 的历史产物清理，
+# 只保留与正式 CI 一致的发布名；中文名 / 无 flavor 的历史产物清理，
 # 避免目录里两套命名混在一起分不清（连同同名 .sha1 一并清理）
 $validName = Get-ApkDisplayPattern
 $stale = @(Get-ChildItem $outDir -Filter '*.apk' -ErrorAction SilentlyContinue |
