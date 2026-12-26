@@ -49,7 +49,7 @@
   - [Stability Checks `51897329676`](https://github.com/JunRutey/md3Music/actions/runs/51897329676)：Flutter core regressions、Android JVM regressions、PowerShell scripts on Linux 全部 success；
   - [Debug Build & Test `51897333748`](https://github.com/JunRutey/md3Music/actions/runs/51897333748)：Android Debug APK 构建 success；
   - [Build Windows (MSI) `51897338385`](https://github.com/JunRutey/md3Music/actions/runs/51897338385)：Windows x64 MSI 构建 success。
-- 安装包由 [Android Release 工作流](https://github.com/JunRutey/md3Music/actions/workflows/android-release.yml) 在远端构建并发布，构建提交、运行链接与 SHA-256 校验值随 GitHub Release 正文一并附上。
+- 正式发布：[Android Release 运行 `51898973082`](https://github.com/JunRutey/md3Music/actions/runs/51898973082)（提交 [`3208bff`](https://github.com/JunRutey/md3Music/commit/3208bffa8a780dd9206beed8a0ae1edc224b4b62)）的 Android 签名构建、Windows MSI 构建与发布三项任务全部 success，已发布 [GitHub Release v6.6.12](https://github.com/JunRutey/md3Music/releases/tag/v6.6.12)；SHA-256 校验值随 Release 正文附上。
 
 ## 已知边界
 
