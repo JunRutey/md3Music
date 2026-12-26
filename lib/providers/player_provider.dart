@@ -1087,7 +1087,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 只在实际开始播放的路径调用：预取（_prefetchNextSongs）与交叉淡化预加载
   /// （_prepareCrossfade）不提示，否则后台行为会弹出莫名的提示。
   void _warnQualityDowngrade(String requested, String actual) {
-    if (requested == actual || !_showQualityDowngradeToast) return;
+    // 别名归一（如 hi-res→high、viper_clear2→viper_clear）不是降级；
+    // 实际档位更高时也不提示「不可用」。
+    if (KugouQuality.normalizeCode(requested) ==
+            KugouQuality.normalizeCode(actual) ||
+        KugouQuality.priorityOf(actual) >= KugouQuality.priorityOf(requested) ||
+        !_showQualityDowngradeToast) {
+      return;
+    }
     showToast(
       '${KugouQuality.labelOf(requested)}不可用，已降级为${KugouQuality.labelOf(actual)}',
     );

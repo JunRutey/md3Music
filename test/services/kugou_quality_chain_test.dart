@@ -35,11 +35,45 @@ void main() {
     });
 
     test('音质排序：母带 > Hi-Res > 无损 > 320 > 128', () {
-      expect(KugouApiClient.qualityRank(KugouQuality.viperTape), 4);
-      expect(KugouApiClient.qualityRank(KugouQuality.hires), 3);
-      expect(KugouApiClient.qualityRank(KugouQuality.lossless), 2);
-      expect(KugouApiClient.qualityRank(KugouQuality.high), 1);
-      expect(KugouApiClient.qualityRank(KugouQuality.standard), 0);
+      // 数值对齐上游 v0.4.0 SPECS.priority。
+      expect(KugouApiClient.qualityRank(KugouQuality.viperTape), 900);
+      expect(KugouApiClient.qualityRank(KugouQuality.viperAtmos3), 850);
+      expect(KugouApiClient.qualityRank(KugouQuality.viperAtmos), 800);
+      expect(KugouApiClient.qualityRank(KugouQuality.viperHifi), 750);
+      expect(KugouApiClient.qualityRank(KugouQuality.viperClear), 700);
+      expect(KugouApiClient.qualityRank(KugouQuality.superQuality), 650);
+      expect(KugouApiClient.qualityRank(KugouQuality.hires), 500);
+      expect(KugouApiClient.qualityRank(KugouQuality.lossless), 400);
+      expect(KugouApiClient.qualityRank(KugouQuality.high), 300);
+      expect(KugouApiClient.qualityRank(KugouQuality.standard), 200);
+      expect(KugouApiClient.qualityRank('HI-RES'), 500);
+      expect(KugouApiClient.qualityRank('atmos3'), 850);
+      expect(KugouApiClient.qualityRank('wav'), -1);
+    });
+
+    test('新档位/别名按上游 fallback_chain 降级，未知值只回退标准', () {
+      expect(
+        KugouApiClient.downgradeChain('viper_hifi'),
+        ['viper_hifi', 'high', 'flac', '320', '128'],
+      );
+      expect(
+        KugouApiClient.downgradeChain('atmos3'),
+        ['viper_atmos3', 'high', 'flac', '320', '128'],
+      );
+      expect(
+        KugouApiClient.downgradeChain('viper-clear2'),
+        ['viper_clear', 'high', 'flac', '320', '128'],
+      );
+      expect(
+        KugouApiClient.downgradeChain('super'),
+        ['super', 'high', 'flac', '320', '128'],
+      );
+      expect(
+        KugouApiClient.downgradeChain('hi-res'),
+        ['high', 'flac', '320', '128'],
+      );
+      expect(KugouApiClient.downgradeChain('hq'), ['320', '128']);
+      expect(KugouApiClient.downgradeChain('wav'), ['128']);
     });
 
     test('VIP 高品质落盘只接受无损及以上', () {
@@ -48,6 +82,11 @@ void main() {
       expect(KugouApiClient.isLosslessOrBetter(KugouQuality.lossless), isTrue);
       expect(KugouApiClient.isLosslessOrBetter(KugouQuality.high), isFalse);
       expect(KugouApiClient.isLosslessOrBetter(KugouQuality.standard), isFalse);
+      // v0.4.0：super/蝰蛇HiFi/超清等优先级虽高于 high，但非无损档。
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.superQuality), isFalse);
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.viperHifi), isFalse);
+      expect(KugouApiClient.isLosslessOrBetter(KugouQuality.viperClear), isFalse);
+      expect(KugouApiClient.isLosslessOrBetter('hi-res'), isTrue);
     });
   });
 
@@ -65,6 +104,16 @@ void main() {
       expect(KugouQuality.typeIdOf(KugouQuality.viperHifi), 53);
       expect(KugouQuality.typeIdOf(KugouQuality.viperAtmos3), 99);
       expect(KugouQuality.typeIdOf(KugouQuality.high), 2);
+      // typeIdOf/labelOf 先按上游别名归一。
+      expect(KugouQuality.typeIdOf('viper_clear2'), 33);
+      expect(KugouQuality.typeIdOf('viper-clear2'), 33);
+      expect(KugouQuality.typeIdOf('atmos3'), 99);
+      expect(KugouQuality.typeIdOf('hi-res'), 4);
+      expect(KugouQuality.typeIdOf('wav'), isNull);
+      expect(KugouQuality.labelOf('viper_clear2'), '蝰蛇超清');
+      expect(KugouQuality.labelOf('hi-res'), 'Hi-Res');
+      expect(KugouQuality.labelOf('unknown'), '未知音质');
+      expect(KugouQuality.labelOf('wav'), '未知音质');
     });
   });
 }

@@ -103,14 +103,19 @@ String saverGradePointsText(KugouGradeInfo? grade) {
   return '${current ?? '--'} / ${next ?? '--'} 成长值';
 }
 
-/// 会员等级文案：`SVIP N`；接口未返回等级时为 [saverStatsNoDataText]。
+/// 会员等级文案：超级会员 `SVIP N`，普通会员 `VIP N`；
+/// 接口未返回等级（或 `member_type=none`）时为 [saverStatsNoDataText]。
 ///
 /// kugou-api-core v0.4.0 起 [KugouUserVipDetail.vipLevel] 只从
 /// `data.membership_summary.level`（会员且正整数）解析；`<= 0` 或 null
-/// 按「未返回等级」处理，避免展示没有意义的 `SVIP 0`。
+/// 按「未返回等级」处理。上游允许普通会员（member_type=vip）也携带
+/// 正 level（如 Lite 成长等级），不能一律称作 SVIP。
 String saverMembershipLevelText(KugouUserVipDetail? vip) {
   final level = vip?.vipLevel;
   if (level == null || level <= 0) return saverStatsNoDataText;
+  final type = vip?.memberType?.trim().toLowerCase();
+  if (type == 'none') return saverStatsNoDataText;
+  if (type == 'vip') return 'VIP $level';
   return 'SVIP $level';
 }
 
@@ -135,7 +140,8 @@ String? saverFormatVipExpireText(String? endTime, {DateTime? now}) {
   return '即将到期';
 }
 
-/// 单条会员业务线（畅听 `tvip` / 概念 `svip`）的展示摘要。
+/// 单条会员状态的展示摘要：Lite 为畅听 `tvip` / 概念 `svip` 业务线，
+/// Standard 为基于 `membership_summary` 的单一 `standard` 行。
 class SaverMembershipRow {
   const SaverMembershipRow({
     required this.productType,
@@ -146,13 +152,13 @@ class SaverMembershipRow {
     this.expireAtText,
   });
 
-  /// `tvip`=畅听会员，`svip`=概念会员。
+  /// `tvip`=畅听会员，`svip`=概念会员，`standard`=标准版主站会员。
   final String productType;
 
-  /// 展示标题：畅听会员 / 概念会员。
+  /// 展示标题：畅听会员 / 概念会员 / 超级会员 / 音乐会员 / 会员状态。
   final String title;
 
-  /// 是否命中 `is_vip == 1` 的生效记录。
+  /// Lite 是否命中 `busi_vip.is_vip == 1`；Standard 取 `membership_summary.is_member`。
   final bool active;
 
   /// 可直接展示的状态：未开通 / 相对到期文案（如 `5天后到期`）/ 已开通；
@@ -166,7 +172,8 @@ class SaverMembershipRow {
   final String? expireAtText;
 }
 
-/// 畅听会员（`tvip`）、概念会员（`svip`）两条业务线的展示摘要。
+/// Lite：畅听会员（`tvip`）、概念会员（`svip`）两条业务线的展示摘要；
+/// Standard：由 `membership_summary` 生成的单一 `standard` 会员状态行。
 ///
 /// 同一业务线可能同时存在签到短期会员与购买的长期会员（均为 `is_vip == 1`），
 /// 这里通过旧版 [findActiveBusiVip] 取 `vip_end_time` 最晚的一条，避免把签到
@@ -179,10 +186,53 @@ class SaverMembershipRow {
 List<SaverMembershipRow> saverMembershipRows(
   KugouUserVipDetail? vip, {
   DateTime? now,
-}) => [
-  _saverMembershipRow(vip, productType: 'tvip', title: '畅听会员', now: now),
-  _saverMembershipRow(vip, productType: 'svip', title: '概念会员', now: now),
-];
+  KugouIdentity identity = KugouIdentity.lite,
+}) {
+  // Standard 走官方 V3/V2 链路，没有概念版 tvip/svip 业务线；只展示
+  // 规范化摘要给出的主站会员状态，避免「SVIP 3 + 两个未开通」的自相矛盾。
+  if (identity == KugouIdentity.standard) {
+    return <SaverMembershipRow>[_saverStandardMembershipRow(vip, now: now)];
+  }
+  return <SaverMembershipRow>[
+    _saverMembershipRow(vip, productType: 'tvip', title: '畅听会员', now: now),
+    _saverMembershipRow(vip, productType: 'svip', title: '概念会员', now: now),
+  ];
+}
+
+SaverMembershipRow _saverStandardMembershipRow(
+  KugouUserVipDetail? vip, {
+  DateTime? now,
+}) {
+  const productType = 'standard';
+  final memberType = vip?.memberType?.trim().toLowerCase();
+  final title = memberType == 'suvip'
+      ? '超级会员'
+      : memberType == 'vip'
+      ? '音乐会员'
+      : '会员状态';
+  if (vip == null || vip.isMember == null) {
+    return SaverMembershipRow(
+      productType: productType,
+      title: title,
+      active: false,
+      status: saverStatsNoDataText,
+    );
+  }
+  if (vip.isMember != true) {
+    return SaverMembershipRow(
+      productType: productType,
+      title: title,
+      active: false,
+      status: '未开通',
+    );
+  }
+  return _saverActiveMembershipRow(
+    productType: productType,
+    title: title,
+    endTime: vip.expireTime?.trim() ?? '',
+    now: now,
+  );
+}
 
 SaverMembershipRow _saverMembershipRow(
   KugouUserVipDetail? vip, {
@@ -207,7 +257,20 @@ SaverMembershipRow _saverMembershipRow(
       status: '未开通',
     );
   }
-  final endTime = active['vip_end_time']?.toString().trim() ?? '';
+  return _saverActiveMembershipRow(
+    productType: productType,
+    title: title,
+    endTime: active['vip_end_time']?.toString().trim() ?? '',
+    now: now,
+  );
+}
+
+SaverMembershipRow _saverActiveMembershipRow({
+  required String productType,
+  required String title,
+  required String endTime,
+  DateTime? now,
+}) {
   if (endTime.isEmpty) {
     return SaverMembershipRow(
       productType: productType,

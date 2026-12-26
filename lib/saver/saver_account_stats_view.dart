@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/kugou_api/kugou_models.dart';
+import '../services/kugou_api/kugou_identity.dart';
 import 'saver_account_stats.dart';
 
 /// 保存器账号面板里的「账号数据」模块。
@@ -65,7 +66,14 @@ class SaverAccountStatsView extends StatelessWidget {
                 _buildDurationCard(grade, scheme, textTheme, padding),
               ],
               if (grade != null && vip != null) SizedBox(height: gap),
-              if (vip != null) _buildVipCard(vip, scheme, textTheme, padding),
+              if (vip != null)
+                _buildVipCard(
+                  vip,
+                  scheme,
+                  textTheme,
+                  padding,
+                  controller.identity,
+                ),
             ],
             if (controller.error != null) ...[
               SizedBox(height: gap),
@@ -246,8 +254,9 @@ class SaverAccountStatsView extends StatelessWidget {
     ColorScheme scheme,
     TextTheme textTheme,
     double padding,
+    KugouIdentity identity,
   ) {
-    final rows = saverMembershipRows(vip);
+    final rows = saverMembershipRows(vip, identity: identity);
     final hasLevel = (vip.vipLevel ?? 0) > 0;
     return Container(
       key: const Key('saver-account-vip'),
@@ -301,6 +310,7 @@ class SaverAccountStatsView extends StatelessWidget {
     TextTheme textTheme,
   ) {
     final isTvip = row.productType == 'tvip';
+    final isStandard = row.productType == 'standard';
     final active = row.active;
     final badgeBackground = active
         ? (isTvip ? scheme.secondaryContainer : scheme.primaryContainer)
@@ -312,7 +322,9 @@ class SaverAccountStatsView extends StatelessWidget {
       key: Key('saver-account-vip-${row.productType}'),
       children: [
         _StatsIconBadge(
-          icon: isTvip
+          icon: isStandard
+              ? Icons.verified_rounded
+              : isTvip
               ? Icons.headphones_rounded
               : Icons.workspace_premium_rounded,
           background: badgeBackground,

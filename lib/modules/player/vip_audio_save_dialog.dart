@@ -259,6 +259,10 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
     final selectable = option.selectable && spec != null;
     final selected = selectable && _selectedQuality == option.quality;
     final detail = option.detailText;
+    final dspNotice = option.dspNotice ??
+        (spec?.requiresClientDsp == true
+            ? KugouDownloadQuality.dspRawDecodeNotice
+            : null);
     final foreground = selectable ? cs.onSurface : cs.onSurfaceVariant;
     return Material(
       color: selectable
@@ -331,6 +335,20 @@ class _VipAudioSaveDialogState extends State<VipAudioSaveDialog> {
                         height: 1.35,
                       ),
                     ),
+                    if (selectable && dspNotice != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        dspNotice,
+                        key: ValueKey<String>(
+                          'vip-download-dsp-${option.quality}',
+                        ),
+                        style: tt.bodySmall?.copyWith(
+                          color: cs.tertiary,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

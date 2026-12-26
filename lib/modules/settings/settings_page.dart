@@ -6497,8 +6497,10 @@ class _SettingsPageState extends State<SettingsPage>
           // search: 蝰蛇母带 音源 母带音质 viper tape VPT
           if (supportsViperMaster)
             AppSwitchTile(
-                            title: const Text('蝰蛇母带音源'),
-              subtitle: const Text('实验功能 · 开启后音质选择出现「蝰蛇母带」档，需要 VIP'),
+              title: const Text('蝰蛇母带音源'),
+              subtitle: const Text(
+                '实验功能 · 开启后音质选择出现「蝰蛇母带」档，需要 VIP；该档依赖官方原生音效链，本应用仅按原始码流解码',
+              ),
               value: _viperTapeQualityEnabled,
               onChanged: (value) {
                 setState(() => _viperTapeQualityEnabled = value);
@@ -9885,7 +9887,6 @@ class _DanmakuColorRow extends StatelessWidget {
     );
   }
 }
-
 
 
 

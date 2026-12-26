@@ -218,7 +218,7 @@ flutter pub get
 
 - **宿主桥接层**（dart:ffi 启动函数 / JNI / 频谱）在 `kugou_api_server/host/`，通过 path 依赖把内核静态链接进 `libkugou_server.so` / `kugou_server.dll`。
 
-**账号身份说明**：登录页可在「概念版 / 标准版」之间选择。宿主为每个请求带 `X-Kugou-Platform`，按 `(userid, identity)` 隔离保存 `token / vip_token / t1`，同一酷狗号的两套身份互不覆盖、续期互不串用；账号管理会显示身份标签。标准版支持标准协议登录、续期与取流（可上探 `viper_tape`，实际以账号权益为准），但内核会停用 `/youth/*`、`/ai/free/*`、`/discovery/card/*`、`/listen/together/*`、`/newsong/recommend` 等概念版专属能力，界面相应隐藏签到会员卡、概念发现区块、频道与一起听入口，并自动改用标准版播放历史上传/读取通道。v0.4.0 起会员等级统一读取 `/user/vip/detail` 的 `data.membership_summary.level`（仅会员且正整数），显示为 `SVIP N`；标准版账号还会附带 `quality_rights` 音质权益诊断，但 `viper_hifi` / `viper_atmos3` 等需官方原生音效链的档位只做诊断，不开放下载，本应用按原始码流解码。未验证的会员权益与母带取流请以真实账号测试为准。
+**账号身份说明**：登录页可在「概念版 / 标准版」之间选择。宿主为每个请求带 `X-Kugou-Platform`，按 `(userid, identity)` 隔离保存 `token / vip_token / t1`，同一酷狗号的两套身份互不覆盖、续期互不串用；账号管理会显示身份标签。标准版支持标准协议登录、续期与取流（可上探 `viper_tape`，实际以账号权益为准），但内核会停用 `/youth/*`、`/ai/free/*`、`/discovery/card/*`、`/listen/together/*`、`/newsong/recommend` 等概念版专属能力，界面相应隐藏签到会员卡、概念发现区块、频道与一起听入口，并自动改用标准版播放历史上传/读取通道。v0.4.0 起会员等级读取 `/user/vip/detail` 的 `data.membership_summary.level`（仅会员且正整数），并按 `member_type` 显示 `SVIP N` / `VIP N`；标准版的会员状态与到期时间改用 `membership_summary` 及官方顶层到期字段，不再依赖概念版 `busi_vip`。标准版响应附带的 `quality_rights` 为账号侧权益提示，本应用暂未展示，仅作后续诊断；`viper_hifi` / `viper_atmos3` 只做能力诊断、不开放下载；已开放的「蝰蛇母带」同样依赖官方原生音效链，本应用只按原始码流解码并在下载与设置界面提示。未验证的会员权益与母带取流请以真实账号测试为准。
 
 ```bash
 # 宿主动态库（同时编译同级的 kugou-api-core）

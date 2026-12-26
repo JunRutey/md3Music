@@ -257,6 +257,25 @@ void main() {
         saverMembershipLevelText(const KugouUserVipDetail(vipLevel: 8)),
         'SVIP 8',
       );
+      expect(
+        saverMembershipLevelText(
+          const KugouUserVipDetail(vipLevel: 5, memberType: 'vip'),
+        ),
+        'VIP 5',
+        reason: '上游 Lite 普通会员也可携带正 level，不能一律标成 SVIP',
+      );
+      expect(
+        saverMembershipLevelText(
+          const KugouUserVipDetail(vipLevel: 5, memberType: 'suvip'),
+        ),
+        'SVIP 5',
+      );
+      expect(
+        saverMembershipLevelText(
+          const KugouUserVipDetail(vipLevel: 5, memberType: 'none'),
+        ),
+        '暂无数据',
+      );
       // kugou-api-core v0.4.0：只认 membership_summary.level（会员且正整数），
       // 不回退 vip_level / vip_type（vip_type=6 是类型码而非等级）。
       expect(
@@ -299,6 +318,97 @@ void main() {
       final missing = saverMembershipRows(null);
       expect(missing.map((row) => row.status), ['暂无数据', '暂无数据']);
       expect(missing.every((row) => !row.active), isTrue);
+    });
+
+    test('v0.4.0 Standard：状态/到期取 membership_summary，不再用概念 busi_vip', () {
+      final vip = KugouUserVipDetail.fromJson({
+        'status': 1,
+        'data': {
+          'vip_type': 6,
+          'user_type': 24,
+          'svip_level': 3,
+          'svip_score': 3456,
+          'vip_end_time': '2026-01-01 00:00:00',
+          // 官方顶层到期时间；busi_vip 是概念版遗留记录（未生效）。
+          'su_vip_end_time': '2099-09-22 00:00:00',
+          'busi_vip': [
+            {
+              'product_type': 'svip',
+              'is_vip': 0,
+              'vip_end_time': '2099-09-22 00:00:00',
+            },
+          ],
+          'membership_summary': {
+            'identity': 'standard',
+            'is_member': true,
+            'member_type': 'suvip',
+            'level': 3,
+            'growth_score': 3456,
+            'level_source': 'svip_level',
+          },
+        },
+      });
+      expect(vip.vipLevel, 3);
+      expect(vip.growthScore, 3456);
+      expect(vip.membershipIdentity, 'standard');
+      expect(vip.memberType, 'suvip');
+      expect(vip.isMember, isTrue);
+      expect(vip.isVip, isTrue);
+      expect(vip.expireTime, '2099-09-22 00:00:00');
+
+      final rows = saverMembershipRows(
+        vip,
+        identity: KugouIdentity.standard,
+        now: DateTime(2026, 12, 26),
+      );
+      expect(rows, hasLength(1));
+      final row = rows.single;
+      expect(row.productType, 'standard');
+      expect(row.title, '超级会员');
+      expect(row.active, isTrue);
+      expect(row.expireTime, '2099-09-22 00:00:00');
+      expect(row.status, contains('年后到期'));
+      expect(row.expireAtText, '2099-09-22 00:00');
+
+      // 反向：Standard 非会员即使概念 busi_vip 生效，也不能被当作主站会员。
+      final nonMember = KugouUserVipDetail.fromJson({
+        'status': 1,
+        'data': {
+          'is_vip': 0,
+          'busi_vip': [
+            {
+              'product_type': 'svip',
+              'is_vip': 1,
+              'vip_end_time': '2099-09-22 00:00:00',
+            },
+          ],
+          'membership_summary': {
+            'identity': 'standard',
+            'is_member': false,
+            'member_type': 'none',
+            'level': null,
+          },
+        },
+      });
+      expect(nonMember.isVip, isFalse);
+      expect(nonMember.vipLevel, isNull);
+      final nonRows = saverMembershipRows(
+        nonMember,
+        identity: KugouIdentity.standard,
+      );
+      expect(nonRows, hasLength(1));
+      expect(nonRows.single.productType, 'standard');
+      expect(nonRows.single.title, '会员状态');
+      expect(nonRows.single.active, isFalse);
+      expect(nonRows.single.status, '未开通');
+
+      // 摘要缺失时是未知，不能伪装成确认未开通。
+      final unknownRows = saverMembershipRows(
+        const KugouUserVipDetail(isVip: true),
+        identity: KugouIdentity.standard,
+      );
+      expect(unknownRows.single.active, isFalse);
+      expect(unknownRows.single.status, '暂无数据');
     });
 
     test('同一业务线多条生效记录取最晚到期，忽略未开通与签到短期记录', () {
@@ -954,6 +1064,51 @@ void main() {
       expect(find.text('未开通'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
       expect(find.text('正在同步账号数据…'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('标准版账号展示摘要会员状态，不再出现概念业务线未开通', (tester) async {
+      final controller = await _pumpView(
+        tester,
+        loadGrade: () async => const KugouGradeInfo(
+          pGrade: 7,
+          pCurrentPoint: 320,
+          pNextGradePoint: 1000,
+          dSec: 90061,
+        ),
+        loadVip: () async => KugouUserVipDetail.fromJson({
+          'status': 1,
+          'data': {
+            'vip_type': 6,
+            'user_type': 24,
+            'svip_level': 3,
+            'su_vip_end_time': '2099-09-22 00:00:00',
+            'membership_summary': {
+              'identity': 'standard',
+              'is_member': true,
+              'member_type': 'suvip',
+              'level': 3,
+              'growth_score': 3456,
+              'level_source': 'svip_level',
+            },
+          },
+        }),
+      );
+      controller.syncFromAuth(
+        loggedIn: true,
+        userid: '200',
+        identity: KugouIdentity.standard,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('SVIP 3'), findsOneWidget);
+      expect(find.text('超级会员'), findsOneWidget);
+      expect(find.textContaining('年后到期'), findsOneWidget);
+      expect(find.byKey(const Key('saver-account-vip-standard')), findsOneWidget);
+      expect(find.text('概念会员'), findsNothing);
+      expect(find.text('畅听会员'), findsNothing);
+      expect(find.text('未开通'), findsNothing);
+      expect(find.byKey(const Key('saver-account-stats-error')), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

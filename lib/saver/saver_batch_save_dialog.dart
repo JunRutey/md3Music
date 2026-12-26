@@ -320,6 +320,20 @@ class _SaverBatchSaveDialogState extends State<SaverBatchSaveDialog> {
                       spec.description,
                       style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.35),
                     ),
+                    if (spec.requiresClientDsp) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        KugouDownloadQuality.dspRawDecodeNotice,
+                        key: ValueKey<String>(
+                          'batch-download-dsp-${spec.code}',
+                        ),
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.tertiary,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../data/models/song.dart';
+import '../services/kugou_api/kugou_download_quality.dart';
 
 /// 歌曲更多菜单头部的信息徽章：时长 / 最高音质 / 文件大小 / VIP 要求。
 ///
@@ -42,11 +43,14 @@ class SongMenuInfo {
 }
 
 /// 音质代号 → 徽章标签（顺序即档位高低，取第一个命中即最高档）。
-/// 与 EchoMusic utils/song.ts 的 QUALITY_LABEL_MAP 对齐，viper_tape 补在最前。
+/// 顺序对齐 kugou-api-core v0.4.0 quality.rs SPECS.priority；标签为紧凑展示名。
 const List<(String, String)> _kQualityOrder = [
   ('viper_tape', '母带'),
+  ('viper_atmos3', '全景声3.0'),
   ('viper_atmos', '全景声'),
+  ('viper_hifi', 'HiFi'),
   ('viper_clear', '超清'),
+  ('super', 'Hi-Res(super)'),
   ('high', 'Hi-Res'),
   ('flac', 'SQ'),
   ('320', 'HQ'),
@@ -99,8 +103,6 @@ int? _intOf(dynamic value) {
   return null;
 }
 
-bool _flag(dynamic value) => value == true || value == 1 || value == '1';
-
 /// 时长归一化：与 kugou_models._normalizeDuration 同口径，>10000 视为毫秒。
 int? _normalizeDurationSeconds(dynamic value) {
   final raw = _intOf(value);
@@ -129,7 +131,9 @@ SongMenuInfo? parsePrivilegeLiteResponse(Map<String, dynamic>? resp, String hash
     for (final item in relateGoods) {
       final goods = _recordOf(item);
       final quality = goods?['quality']?.toString();
-      if (quality != null && quality.isNotEmpty) qualities.add(quality);
+      if (quality != null && quality.trim().isNotEmpty) {
+        qualities.add(KugouDownloadQuality.normalizeCode(quality));
+      }
     }
     for (final (code, label) in _kQualityOrder) {
       if (qualities.contains(code)) {
@@ -139,59 +143,47 @@ SongMenuInfo? parsePrivilegeLiteResponse(Map<String, dynamic>? resp, String hash
     }
   }
 
-  // ---- 文件大小 + 逐音质 VIP 细化：quality_vip 在响应顶层（与 data 平级，
-  // EchoMusic parseSongQualityAccess 同款），按本歌曲 hash 匹配条目 ----
-  Map<String, dynamic>? bestQualityEntry;
-  final qualityVip = resp['quality_vip'];
-  if (qualityVip is List) {
-    final normalizedHash = hash.trim().toLowerCase();
-    List<dynamic>? qualities;
-    for (final item in qualityVip) {
-      final entry = _recordOf(item);
-      final entryHash = entry?['hash']?.toString().trim().toLowerCase();
-      if (entryHash == normalizedHash) {
-        final q = entry?['qualities'];
-        if (q is List) qualities = q;
+  // ---- 文件大小 + 逐音质 VIP 细化：优先使用 Rust v0.4.0 注入的
+  // quality_capabilities（已归一别名、含 11 档与真实 DSP/gate 元数据）；
+  // 缺失时 parse 内部回退原始 quality_vip（含 JSON 字符串）与 relate_goods。 ----
+  KugouQualityOption? bestQualityEntry;
+  final caps = KugouQualityCapabilities.parse(resp, hash);
+  final entries = caps.options
+      .where((option) => option.exists)
+      .toList(growable: false);
+  if (entries.isNotEmpty) {
+    // 保留既有展示口径：先找「存在且当前账号可获取/可试听」的最高档，
+    // 退而求其次取存在的最高档。
+    String? bestCode;
+    for (final (code, _) in _kQualityOrder) {
+      if (entries.any(
+        (option) =>
+            option.quality == code &&
+            (option.obtainable == true || option.freeListen),
+      )) {
+        bestCode = code;
         break;
       }
     }
-    if (qualities != null) {
-      // 先按档位顺序找「存在且当前账号可获取」的最高档，退而求其次取存在的最高档
-      final entries = <(String, Map<String, dynamic>)>[];
-      for (final item in qualities) {
-        final entry = _recordOf(item);
-        final quality = entry?['quality']?.toString();
-        if (entry == null || quality == null || !_flag(entry['exists'])) continue;
-        entries.add((quality, entry));
-      }
-      String? bestCode;
+    bestCode ??= () {
       for (final (code, _) in _kQualityOrder) {
-        final obtainable = entries.any(
-          (e) => e.$1 == code && (_flag(e.$2['obtainable']) || _flag(e.$2['free_listen'])),
-        );
-        if (obtainable) {
-          bestCode = code;
-          break;
-        }
+        if (entries.any((option) => option.quality == code)) return code;
       }
-      bestCode ??= () {
-        for (final (code, _) in _kQualityOrder) {
-          if (entries.any((e) => e.$1 == code)) return code;
-        }
-        return null;
-      }();
-      if (bestCode != null) {
-        bestQualityEntry = entries.firstWhere((e) => e.$1 == bestCode).$2;
-      }
+      return null;
+    }();
+    if (bestCode != null) {
+      bestQualityEntry = entries.firstWhere(
+        (option) => option.quality == bestCode,
+      );
     }
   }
 
-  var sizeText = bestQualityEntry?['size_text']?.toString().trim() ?? '';
+  var sizeText = bestQualityEntry?.sizeText?.trim() ?? '';
   if (sizeText.isEmpty) {
     // size_text 缺失时按命中档位回退 audio_info.filesize_* 字节换算
     final audioInfo = _recordOf(record['audio_info']);
     if (audioInfo != null) {
-      final chosenCode = bestQualityEntry?['quality']?.toString();
+      final chosenCode = bestQualityEntry?.quality;
       final candidates = [
         if (chosenCode != null) 'filesize_$chosenCode',
         'filesize',
@@ -218,9 +210,9 @@ SongMenuInfo? parsePrivilegeLiteResponse(Map<String, dynamic>? resp, String hash
     vipLabel = '无版权';
   } else if (privilege == 40) {
     vipLabel = '不可用';
-  } else if (bestQualityEntry != null && _flag(bestQualityEntry['need_vip'])) {
+  } else if (bestQualityEntry != null && bestQualityEntry.needVip) {
     // 歌级没标 VIP 但最高档需要会员：按 require_vip_type 细化等级
-    final requireType = bestQualityEntry['require_vip_type']?.toString().trim();
+    final requireType = bestQualityEntry.requireVipType?.trim();
     switch (requireType) {
       case 'concept':
         vipLabel = '需概念版VIP';

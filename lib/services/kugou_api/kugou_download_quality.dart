@@ -4,18 +4,24 @@ import 'kugou_models.dart';
 
 /// 下载面板固定展示的五档已验证音质（从高到低）。
 ///
-/// 其余四档（多轨 / 全景声 / 超清 / super）只在权益诊断中出现，容器、声道、
-/// 解码兼容性尚未经真实样本验证，因此不开放下载，也不自动替用户选择。
+/// 其余六档（全景声3.0 / 全景声 / 蝰蛇HiFi / 超清 / super / 多轨）只在权益诊断中出现，
+/// 容器、声道、解码兼容性尚未经真实样本验证，因此不开放下载，也不自动替用户选择。
 class KugouDownloadQuality {
   const KugouDownloadQuality({
     required this.code,
     required this.label,
     required this.description,
+    this.requiresClientDsp = false,
   });
 
   final String code;
   final String label;
   final String description;
+  /// 该档在官方客户端依赖原生 DSP；本应用只能按原始码流解码。
+  final bool requiresClientDsp;
+
+  static const String dspRawDecodeNotice =
+      '需官方客户端原生音效引擎支持（本应用按原始码流解码）';
 
   static const String standard = KugouQuality.standard;
   static const String high = KugouQuality.high;
@@ -28,6 +34,7 @@ class KugouDownloadQuality {
       code: master,
       label: '蝰蛇母带',
       description: '最高优先尝试的母带档；需要账号具备对应超级 VIP 权益，且歌曲有母带源。',
+      requiresClientDsp: true,
     ),
     KugouDownloadQuality(
       code: hires,
@@ -61,50 +68,7 @@ class KugouDownloadQuality {
 
   /// 与服务端档位代号别名对齐；未知值保留小写原文，绝不映射成更高档。
   static String normalizeCode(String raw) {
-    switch (raw.trim().toLowerCase()) {
-      case '128':
-      case 'standard':
-        return '128';
-      case '320':
-      case 'hq':
-        return '320';
-      case 'flac':
-      case 'lossless':
-      case 'sq':
-        return 'flac';
-      case 'high':
-      case 'hires':
-      case 'hi-res':
-      case 'hi_res':
-        return 'high';
-      case 'viper_tape':
-      case 'vipertape':
-      case 'tape':
-        return 'viper_tape';
-      case 'viper_atmos':
-      case 'viperatmos':
-      case 'atmos':
-        return 'viper_atmos';
-      case 'viper_clear':
-      case 'viperclear':
-      // v0.4.0：viper_clear2 是超清省流变体，家族归一到 viper_clear；
-      // 精确请求原值另由内核保存在 quality_info.requested。
-      case 'viper_clear2':
-      case 'viperclear2':
-      case 'viper-clear2':
-        return 'viper_clear';
-      case 'viper_hifi':
-      case 'viperhifi':
-      case 'viper-hifi':
-        return 'viper_hifi';
-      case 'viper_atmos3':
-      case 'viperatmos3':
-      case 'viper-atmos3':
-      case 'atmos3':
-        return 'viper_atmos3';
-      default:
-        return raw.trim().toLowerCase();
-    }
+    return KugouQuality.normalizeCode(raw);
   }
 }
 
@@ -249,7 +213,9 @@ class KugouQualityOption {
       case 'free_listen_only':
         return '仅可试听，不能保存完整音频';
       case 'unsupported_tier':
-        return '解析/解码兼容性尚未验证，暂不开放下载';
+        return requiresClientDsp
+            ? '需官方原生音效引擎，本应用仅按原始码流解码，暂不开放下载'
+            : '解析/解码兼容性尚未验证，暂不开放下载';
       case 'not_provided':
         return '本歌曲未提供此档位';
       case 'not_reported':
@@ -279,7 +245,7 @@ class KugouQualityOption {
 
   /// 对需要原生音效引擎的档位给出如实说明，避免把原始码流误认为带蝰蛇 DSP。
   String? get dspNotice => requiresClientDsp
-      ? '需官方客户端原生音效引擎支持（本应用按原始码流解码）'
+      ? KugouDownloadQuality.dspRawDecodeNotice
       : null;
 }
 
@@ -481,15 +447,16 @@ class KugouQualityCapabilities {
         final code = KugouDownloadQuality.normalizeCode(
           good['quality']?.toString() ?? '',
         );
-        final spec = KugouDownloadQuality.byCode(code);
-        if (code.isEmpty || spec == null || byCode.containsKey(code)) continue;
+        final label = KugouQuality.labels[code];
+        if (code.isEmpty || label == null || byCode.containsKey(code)) continue;
         byCode[code] = KugouQualityOption(
           quality: code,
-          label: spec.label,
+          label: label,
           reported: true,
           exists: true,
           obtainable: null,
           reason: 'obtainability_not_reported',
+          requiresClientDsp: KugouQuality.requiresClientDsp(code),
         );
       }
       if (byCode.isNotEmpty) {
@@ -515,7 +482,7 @@ class KugouQualityCapabilities {
         spec != null && reported && exists && obtainable == true;
     return KugouQualityOption(
       quality: code,
-      label: m['label']?.toString() ?? spec?.label ?? code,
+      label: _nonEmptyString(m['label']) ?? KugouQuality.labelOf(code),
       reported: reported,
       exists: exists,
       obtainable: obtainable,
@@ -551,7 +518,7 @@ class KugouQualityCapabilities {
     final selectable = spec != null && exists && obtainable == true;
     return KugouQualityOption(
       quality: code,
-      label: spec?.label ?? code,
+      label: KugouQuality.labelOf(code),
       reported: true,
       exists: exists,
       obtainable: obtainable,
@@ -570,6 +537,7 @@ class KugouQualityCapabilities {
         obtainable: obtainable,
         freeListen: freeListen,
       ),
+      requiresClientDsp: KugouQuality.requiresClientDsp(code),
     );
   }
 
@@ -581,8 +549,8 @@ class KugouQualityCapabilities {
     required bool freeListen,
   }) {
     if (!reported) return 'not_reported';
-    if (!specKnown) return 'unsupported_tier';
     if (!exists) return 'not_provided';
+    if (!specKnown) return 'unsupported_tier';
     if (obtainable == true) return 'available';
     if (obtainable == null) return 'obtainability_not_reported';
     if (freeListen) return 'free_listen_only';

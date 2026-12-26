@@ -843,6 +843,62 @@ class KugouSongDetail {
   }
 }
 
+/// 上游 v0.4.0 `/song/url` 的 `quality_info` 判定明细。
+/// 保留原始 `requested`（如 viper_clear2）与证据来源，不能用容器/码率覆盖。
+class KugouPlayQualityInfo {
+  final String code;
+  final String label;
+  final int? typeId;
+  final bool requiresClientDsp;
+  final String? requested;
+  final String? source;
+  final String? confidence;
+  final String? reason;
+  final String? container;
+  final double? bitrateKbps;
+  final int? bitDepth;
+  final int? sampleRate;
+  final bool aligned;
+  final int? urlIndex;
+
+  const KugouPlayQualityInfo({
+    required this.code,
+    required this.label,
+    this.typeId,
+    this.requiresClientDsp = false,
+    this.requested,
+    this.source,
+    this.confidence,
+    this.reason,
+    this.container,
+    this.bitrateKbps,
+    this.bitDepth,
+    this.sampleRate,
+    this.aligned = false,
+    this.urlIndex,
+  });
+
+  factory KugouPlayQualityInfo.fromJson(Map<String, dynamic> raw) {
+    final code = _str(raw['code']);
+    return KugouPlayQualityInfo(
+      code: code,
+      label: _strNull(raw['label']) ?? KugouQuality.labelOf(code),
+      typeId: _parseIntOrNull(raw['type_id']),
+      requiresClientDsp: raw['requires_client_dsp'] == true,
+      requested: _strNull(raw['requested']),
+      source: _strNull(raw['source']),
+      confidence: _strNull(raw['confidence']),
+      reason: _strNull(raw['reason']),
+      container: _strNull(raw['container']),
+      bitrateKbps: _optDouble(raw['bitrate_kbps']),
+      bitDepth: _parseIntOrNull(raw['bit_depth']),
+      sampleRate: _parseIntOrNull(raw['sample_rate']),
+      aligned: raw['aligned'] == true,
+      urlIndex: _parseIntOrNull(raw['url_index']),
+    );
+  }
+}
+
 class KugouPlayUrl {
   final String url;
   final int fileSize;
@@ -855,6 +911,8 @@ class KugouPlayUrl {
   final double? volumePeakDb;
   /// 上游响度增益（dB，仅诊断用），无则 null。
   final double? volumeGainDb;
+  /// v0.4.0 `quality_info`：实际档位判定证据与请求原值；旧响应可能为 null。
+  final KugouPlayQualityInfo? qualityInfo;
 
   const KugouPlayUrl({
     required this.url,
@@ -865,6 +923,7 @@ class KugouPlayUrl {
     this.volumeLufs,
     this.volumePeakDb,
     this.volumeGainDb,
+    this.qualityInfo,
   });
 
   factory KugouPlayUrl.fromJson(Map<String, dynamic> json) {
@@ -892,6 +951,18 @@ class KugouPlayUrl {
     );
     final isTrial = (failProcess is List && failProcess.contains('buy')) ||
         (fileSize > 0 && fileSize < 200 * 1024);
+    final rawInfo = source['quality_info'];
+    final qualityInfo = rawInfo is Map
+        ? KugouPlayQualityInfo.fromJson(
+            rawInfo.map((key, value) => MapEntry(key.toString(), value)),
+          )
+        : null;
+    final rawQuality = _str(source['quality']);
+    final quality = rawQuality.isNotEmpty
+        ? rawQuality
+        : (qualityInfo != null && qualityInfo.code.isNotEmpty
+            ? qualityInfo.code
+            : '128');
     return KugouPlayUrl(
       url: url,
       fileSize: fileSize,
@@ -902,11 +973,12 @@ class KugouPlayUrl {
             json['bitrate'] ??
             0,
       ),
-      quality: _str(json['quality'] ?? '128'),
+      quality: quality,
       isTrial: isTrial,
       volumeLufs: _optDouble(source['volume'] ?? source['volume_lufs']),
       volumePeakDb: _optDouble(source['volume_peak'] ?? source['volumePeak']),
       volumeGainDb: _optDouble(source['volume_gain'] ?? source['volumeGain']),
+      qualityInfo: qualityInfo,
     ).. _rememberLoudness();
   }
 
@@ -1999,6 +2071,7 @@ class KugouQuality {
   static const String high = '320';
   static const String lossless = 'flac';
   static const String hires = 'high';
+  /// 已废弃：历史母带占位值，真实母带代号是 [viperTape]。仅保留兼容旧引用。
   static const String master = 'hi-res';
 
   /// 蝰蛇母带（/v6/priv_url qualities 下标 6，等级 101，需要 VIP）。
@@ -2029,6 +2102,30 @@ class KugouQuality {
     multitrack: -2,
   };
 
+  /// 上游 SPECS.priority：仅用于展示/诊断/降级比较，不代表实际规格承诺。
+  static const Map<String, int> priorities = {
+    viperTape: 900,
+    viperAtmos3: 850,
+    viperAtmos: 800,
+    viperHifi: 750,
+    viperClear: 700,
+    superQuality: 650,
+    hires: 500,
+    lossless: 400,
+    high: 300,
+    standard: 200,
+    multitrack: 100,
+  };
+
+  /// 官方 Player 中依赖端侧原生 DSP/超分/多流渲染的档位（上游 requires_client_dsp）。
+  static const Set<String> clientDspTiers = {
+    viperTape,
+    viperAtmos,
+    viperAtmos3,
+    viperClear,
+    viperHifi,
+  };
+
   /// 音质代号 → 中文标签（对齐 kugou-api-core v0.4.0 quality.rs SPECS）。
   /// 机器判断请用 code / type_id，切勿以 label 精确字符串作为键。
   static const labels = {
@@ -2045,8 +2142,67 @@ class KugouQuality {
     multitrack: '多轨',
   };
 
-  static String labelOf(String quality) => labels[quality] ?? quality;
-  static int? typeIdOf(String quality) => typeIds[quality];
+  /// 与上游 `normalize_code` 对齐的别名归一；未知值保留小写原文，
+  /// 由 [byCode]/[labels] 等白名单判断是否可用，绝不冒充更高档。
+  static String normalizeCode(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case '128':
+      case 'standard':
+        return standard;
+      case '320':
+      case 'hq':
+        return high;
+      case 'flac':
+      case 'lossless':
+      case 'sq':
+        return lossless;
+      case 'high':
+      case 'hires':
+      case 'hi-res':
+      case 'hi_res':
+        return hires;
+      case 'viper_tape':
+      case 'vipertape':
+      case 'tape':
+        return viperTape;
+      case 'viper_atmos':
+      case 'viperatmos':
+      case 'atmos':
+        return viperAtmos;
+      case 'viper_clear':
+      case 'viperclear':
+      // viper_clear2 是超清的省流带宽变体，家族归一到 viper_clear。
+      case 'viper_clear2':
+      case 'viperclear2':
+      case 'viper-clear2':
+        return viperClear;
+      case 'viper_hifi':
+      case 'viperhifi':
+      case 'viper-hifi':
+        return viperHifi;
+      case 'viper_atmos3':
+      case 'viperatmos3':
+      case 'viper-atmos3':
+      case 'atmos3':
+        return viperAtmos3;
+      case 'super':
+        return superQuality;
+      case 'multitrack':
+        return multitrack;
+      default:
+        return raw.trim().toLowerCase();
+    }
+  }
+
+  static String labelOf(String quality) =>
+      labels[normalizeCode(quality)] ?? '未知音质';
+
+  static int? typeIdOf(String quality) => typeIds[normalizeCode(quality)];
+
+  static int priorityOf(String quality) => priorities[normalizeCode(quality)] ?? -1;
+
+  static bool requiresClientDsp(String quality) =>
+      clientDspTiers.contains(normalizeCode(quality));
 }
 
 class KugouUserDetail {
@@ -2257,6 +2413,16 @@ class KugouUserVipDetail {
   /// 且要求 is_member=true 与正整数；缺失时为 null，展示「暂无数据」）。
   final int? vipLevel;
   final bool isVip;
+  /// v0.4.0 `membership_summary.is_member`；摘要缺失时为 null。
+  /// 标准版主站会员身份以它为准，不能用概念版 busi_vip / is_vip 推断。
+  final bool? isMember;
+  /// `membership_summary.member_type`：suvip / vip / none。
+  final String? memberType;
+  /// `membership_summary.growth_score`（正数，否则 null）。
+  final int? growthScore;
+  /// `membership_summary.identity`：standard / lite。
+  final String? membershipIdentity;
+  final String? levelSource;
   final String? expireTime;
 
   /// 概念版VIP到期时间（优先显示）
@@ -2269,6 +2435,11 @@ class KugouUserVipDetail {
     this.nickname,
     this.vipLevel,
     this.isVip = false,
+    this.isMember,
+    this.memberType,
+    this.growthScore,
+    this.membershipIdentity,
+    this.levelSource,
     this.expireTime,
     this.conceptExpireTime,
     this.busiVipList = const [],
@@ -2279,7 +2450,7 @@ class KugouUserVipDetail {
 
     // 实际结构: data.is_vip (总开关), data.busi_vip[] (各业务线, 含 product_type, vip_end_time)
     final busiList = data['busi_vip'];
-    bool isVip = data['is_vip'] == 1;
+    bool legacyIsVip = data['is_vip'] == 1;
     String? expireTime;
     String? conceptExpireTime;
     final List<Map<String, dynamic>> rawBusiList = [];
@@ -2290,7 +2461,7 @@ class KugouUserVipDetail {
         if (b is Map<String, dynamic>) {
           rawBusiList.add(b);
           if (b['is_vip'] == 1) {
-            isVip = true;
+            legacyIsVip = true;
             final t = b['vip_end_time']?.toString();
             if (t != null && t.isNotEmpty) {
               final dt = DateTime.tryParse(t.replaceFirst(' ', 'T'));
@@ -2320,14 +2491,38 @@ class KugouUserVipDetail {
       }
     }
 
+    // kugou-api-core v0.4.0：/user/vip/detail 为 Lite/Standard 都注入 membership_summary。
+    // Standard 已切到官方 V3/V2 链路，is_vip/busi_vip 是概念版遗留字段，
+    // 不能再作为主站会员身份与等级的事实来源。
+    final rawSummary = data['membership_summary'];
+    final summary = rawSummary is Map ? rawSummary : null;
+    final bool? isMember = summary == null
+        ? null
+        : summary['is_member'] == true;
+    final memberType = _strNull(summary?['member_type']);
+    final membershipIdentity = _strNull(summary?['identity']);
+    final rawGrowth = _parseIntOrNull(summary?['growth_score']);
+    final growthScore = (rawGrowth != null && rawGrowth > 0) ? rawGrowth : null;
+    final levelSource = _strNull(summary?['level_source']);
+    final standardExpire = membershipIdentity == 'standard'
+        ? _latestStandardVipEndTime(data)
+        : null;
+
     return KugouUserVipDetail(
       nickname: _strNull(data['nickname']),
       // kugou-api-core v0.4.0 起标准版 /user/vip/detail 改走官方 V3/V2 链路，
       // 响应注入 membership_summary：vip_level/vip_type 不再是等级口径
       //（vip_type=6 是超级 VIP 类型码，绝不能当 level=6 回退）。
-      vipLevel: _membershipLevel(data['membership_summary']),
-      isVip: isVip,
-      expireTime: expireTime,
+      vipLevel: _membershipLevel(summary),
+      isVip: isMember ?? legacyIsVip,
+      isMember: isMember,
+      memberType: memberType,
+      growthScore: growthScore,
+      membershipIdentity: membershipIdentity,
+      levelSource: levelSource,
+      // Standard 的到期时间来自官方顶层 su_vip_end_time/svip_end_time/vip_end_time；
+      // Lite 概念业务线继续沿用 busi_vip[].vip_end_time。
+      expireTime: standardExpire ?? expireTime,
       conceptExpireTime: conceptExpireTime,
       busiVipList: rawBusiList,
     );
@@ -2339,6 +2534,33 @@ class KugouUserVipDetail {
     if (raw['is_member'] != true) return null;
     final level = _parseIntOrNull(raw['level']);
     return (level != null && level > 0) ? level : null;
+  }
+
+  /// Standard 官方响应中可用的会员到期时间：取顶层及 vipinfo 中若干候选里
+  /// 可解析的最晚时间；无法解析或缺失时返回 null（界面回退「已开通」）。
+  static String? _latestStandardVipEndTime(Map<String, dynamic> data) {
+    const keys = ['su_vip_end_time', 'svip_end_time', 'vip_end_time'];
+    final sources = <Map> [
+      data,
+      if (data['vipinfo'] is Map) data['vipinfo'] as Map,
+    ];
+    DateTime? latest;
+    String? latestRaw;
+    for (final source in sources) {
+      for (final key in keys) {
+        final raw = source[key];
+        if (raw is! String) continue;
+        final text = raw.trim();
+        if (text.isEmpty) continue;
+        final parsed = DateTime.tryParse(text.replaceFirst(' ', 'T'));
+        if (parsed == null) continue;
+        if (latest == null || parsed.isAfter(latest)) {
+          latest = parsed;
+          latestRaw = text;
+        }
+      }
+    }
+    return latestRaw;
   }
 }
 

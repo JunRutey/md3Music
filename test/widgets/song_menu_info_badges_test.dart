@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -27,7 +28,7 @@ Song _localSong({String? quality, String? path}) => Song(
 
 Map<String, dynamic> _privilegeResp({
   List<Map<String, dynamic>>? relateGoods,
-  List<Map<String, dynamic>>? qualityVip,
+  Object? qualityVip,
   int? privilege,
   int? payType,
   int? audioDurationMs,
@@ -127,6 +128,112 @@ void main() {
             _privilegeResp(relateGoods: <Map<String, dynamic>>[]), 'h'),
         isNull,
       );
+    });
+
+    test('v0.4.0 新档位：按 SPECS 顺序识别全景声3.0/HiFi/蝰蛇超清并取对应大小', () {
+      Map<String, dynamic> option(
+        String code,
+        String label,
+        String size,
+      ) => {
+        'quality': code,
+        'label': label,
+        'exists': true,
+        'obtainable': true,
+        'size_text': size,
+      };
+      final resp = <String, dynamic>{
+        'status': 1,
+        'data': [
+          {
+            'hash': 'abc123HASH',
+            'relate_goods': [
+              {'quality': 'high'},
+              {'quality': 'viper_atmos'},
+              {'quality': 'viper_atmos3'},
+              {'quality': 'viper_hifi'},
+            ],
+          },
+        ],
+        'quality_capabilities': {
+          'schema': 1,
+          'source': 'quality_vip',
+          'songs': [
+            {
+              'hash': 'abc123hash',
+              'options': [
+                option('high', 'Hi-Res', '40M'),
+                option('viper_atmos', '蝰蛇全景声', '120M'),
+                option('viper_atmos3', '蝰蛇全景声3.0', '200.0M'),
+                option('viper_hifi', '蝰蛇HiFi', '170M'),
+              ],
+            },
+          ],
+        },
+      };
+      final atmos3 = parsePrivilegeLiteResponse(resp, 'abc123HASH')!;
+      expect(atmos3.qualityLabel, '全景声3.0');
+      expect(atmos3.sizeText, '200.0M');
+
+      // 最高档是蝰蛇HiFi时，不能退回显示较低的 Hi-Res。
+      final respHiFi = <String, dynamic>{
+        'status': 1,
+        'data': [
+          {
+            'hash': 'abc123HASH',
+            'relate_goods': [
+              {'quality': 'high'},
+              {'quality': 'viper_hifi'},
+            ],
+          },
+        ],
+        'quality_capabilities': {
+          'source': 'quality_vip',
+          'songs': [
+            {
+              'hash': 'abc123hash',
+              'options': [
+                option('high', 'Hi-Res', '40M'),
+                option('viper_hifi', '蝰蛇HiFi', '170M'),
+              ],
+            },
+          ],
+        },
+      };
+      final hifi = parsePrivilegeLiteResponse(respHiFi, 'abc123HASH')!;
+      expect(hifi.qualityLabel, 'HiFi');
+      expect(hifi.sizeText, '170M');
+    });
+
+    test('viper_clear2 原始别名与 JSON 字符串 quality_vip 由规范化解析兜底', () {
+      final resp = _privilegeResp(
+        relateGoods: [
+          {'quality': 'high'},
+          {'quality': 'viper_clear2'},
+        ],
+        qualityVip: jsonEncode([
+          {
+            'hash': 'abc123HASH',
+            'qualities': [
+              {
+                'quality': 'viper_clear2',
+                'exists': 1,
+                'obtainable': 1,
+                'size_text': '88M',
+              },
+            ],
+          },
+        ]),
+      );
+      final info = parsePrivilegeLiteResponse(resp, 'abc123HASH')!;
+      expect(info.qualityLabel, '超清');
+      expect(info.sizeText, '88M');
+    });
+
+    test('本地歌曲 320 标签同步为高品音质', () {
+      expect(localQualityLabel('320'), '高品音质');
+      expect(localQualityLabel('flac'), '无损');
+      expect(localQualityLabel('unknown'), isNull);
     });
 
     test('quality_vip 按 hash 匹配并取 size_text', () {

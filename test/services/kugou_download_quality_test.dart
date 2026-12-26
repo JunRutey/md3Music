@@ -188,10 +188,27 @@ void main() {
               'hash': 'abc',
               'options': [
                 {
+                  'quality': 'viper_tape',
+                  'label': '蝰蛇母带',
+                  'type_id': 30,
+                  'default_listen_gate': 'svip_user_type_bit16',
+                  'requires_client_dsp': true,
+                  'reported': true,
+                  'exists': true,
+                  'obtainable': true,
+                  'need_vip': true,
+                  'require_vip_type': 'suvip',
+                  'downloadable': true,
+                  'selectable': true,
+                  'reason': 'available',
+                  'size_text': '145.2M',
+                  'container': 'flac',
+                },
+                {
                   'quality': 'viper_atmos3',
                   'label': '蝰蛇全景声3.0',
                   'type_id': 99,
-                  'default_listen_gate': 'vip',
+                  'default_listen_gate': 'svip_user_type_bit16',
                   'requires_client_dsp': true,
                   'reported': true,
                   'exists': true,
@@ -216,6 +233,7 @@ void main() {
                   'quality': '320',
                   'label': '高品音质',
                   'type_id': 2,
+                  'default_listen_gate': 'tier1_open_default',
                   'requires_client_dsp': false,
                   'reported': true,
                   'exists': true,
@@ -230,8 +248,8 @@ void main() {
         },
       };
       final caps = KugouQualityCapabilities.parse(resp, 'ABC');
-      expect(caps.bestQuality, 'viper_atmos3');
-      expect(caps.bestDownloadable, '320');
+      expect(caps.bestQuality, 'viper_tape');
+      expect(caps.bestDownloadable, 'viper_tape');
       expect(caps.hasSelectable, isTrue);
       expect(caps.downloadOptions.map((o) => o.quality), [
         'viper_tape',
@@ -242,12 +260,81 @@ void main() {
       ]);
       final atmos3 = caps.optionFor('viper_atmos3')!;
       expect(atmos3.typeId, 99);
-      expect(atmos3.defaultListenGate, 'vip');
+      expect(atmos3.defaultListenGate, 'svip_user_type_bit16');
       expect(atmos3.requiresClientDsp, isTrue);
       expect(atmos3.dspNotice, contains('官方客户端原生音效引擎'));
       expect(atmos3.selectable, isFalse);
+      expect(atmos3.statusText, contains('仅按原始码流解码'));
+      final tape = caps.optionFor('viper_tape')!;
+      expect(tape.typeId, 30);
+      expect(tape.label, '蝰蛇母带');
+      expect(tape.selectable, isTrue);
+      expect(tape.requiresClientDsp, isTrue);
+      expect(tape.dspNotice, contains('官方客户端原生音效引擎'));
+      expect(KugouDownloadQuality.catalog.first.requiresClientDsp, isTrue);
       expect(caps.optionFor('320')!.label, '高品音质');
+      expect(caps.optionFor('320')!.defaultListenGate, 'tier1_open_default');
       expect(caps.optionFor('320')!.dspNotice, isNull);
+    });
+
+    test('特殊档已上报但歌曲未提供：保持上游 not_provided 语义', () {
+      final resp = <String, dynamic>{
+        'quality_capabilities': {
+          'source': 'quality_vip',
+          'songs': [
+            {
+              'hash': 'abc',
+              'options': [
+                {
+                  'quality': 'viper_hifi',
+                  'label': '蝰蛇HiFi',
+                  'type_id': 53,
+                  'default_listen_gate': 'svip_user_type_bit16',
+                  'requires_client_dsp': true,
+                  'reported': true,
+                  'exists': false,
+                  'obtainable': false,
+                  'downloadable': false,
+                  'selectable': false,
+                  'reason': 'not_provided',
+                },
+              ],
+            },
+          ],
+        },
+      };
+      final caps = KugouQualityCapabilities.parse(resp, 'abc');
+      final hifi = caps.optionFor('viper_hifi')!;
+      expect(hifi.reason, 'not_provided');
+      expect(hifi.statusText, '本歌曲未提供此档位');
+      expect(hifi.label, '蝰蛇HiFi');
+      expect(hifi.typeId, 53);
+      expect(hifi.defaultListenGate, 'svip_user_type_bit16');
+      expect(hifi.requiresClientDsp, isTrue);
+    });
+
+    test('旧内核原始 quality_vip 回退识别新档位并补全标签/DSP 元数据', () {
+      final resp = <String, dynamic>{
+        'status': 1,
+        'quality_vip': [
+          {
+            'hash': 'abc',
+            'qualities': [
+              {'quality': 'viper_hifi', 'exists': 1, 'obtainable': 1},
+              {'quality': 'viper_atmos3', 'exists': 1, 'obtainable': 0},
+              {'quality': 'viper_clear2', 'exists': 1, 'obtainable': 1},
+            ],
+          },
+        ],
+      };
+      final caps = KugouQualityCapabilities.parse(resp, 'abc');
+      final hifi = caps.optionFor('viper_hifi')!;
+      expect(hifi.label, '蝰蛇HiFi');
+      expect(hifi.requiresClientDsp, isTrue);
+      expect(hifi.selectable, isFalse);
+      expect(caps.optionFor('atmos3')!.label, '蝰蛇全景声3.0');
+      expect(caps.optionFor('viper_clear2')!.label, '蝰蛇超清');
+      expect(caps.bestQuality, 'viper_atmos3');
     });
 
     test('缺少 obtainable 或伪造 selectable 时不放行', () {

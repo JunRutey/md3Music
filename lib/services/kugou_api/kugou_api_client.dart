@@ -1307,9 +1307,10 @@ class KugouApiClient {
     CancelToken? cancelToken,
     void Function(PlaybackUrlLocalFailure failure)? onLocalFailure,
   }) async {
+    final requestedQuality = KugouQuality.normalizeCode(quality);
     final params = <String, dynamic>{
       'hash': hash.toLowerCase(),
-      'quality': quality,
+      'quality': requestedQuality,
     };
     if (albumId != null) params['album_id'] = albumId;
     if (albumAudioId != null) params['album_audio_id'] = albumAudioId;
@@ -1319,10 +1320,17 @@ class KugouApiClient {
     // 如果 _getSongUrlNew 因 priv_status=0 / fail_process 等返回 null，
     // 继续走 /song/url 兜底，但只接受账号真实可用的音质，不再通过收藏页
     // 等旁路尝试解锁无版权/无权益歌曲。
-    if (hasVipToken) {
+    // /v6/priv_url 的 QUALITIES 仍是固定 9 档（不含 v0.4.0 的 viper_hifi /
+    // viper_atmos3）；这两档只走 /song/url（v5）单档取流，不能先被 9 档数组
+    // 命中后短路。其余已知档位保持既有 VIP 优先路径。
+    bool canUsePrivUrl() =>
+        hasVipToken &&
+        requestedQuality != KugouQuality.viperHifi &&
+        requestedQuality != KugouQuality.viperAtmos3;
+    if (canUsePrivUrl()) {
       final vipUrl = await _getSongUrlNew(
         hash,
-        quality: quality,
+        quality: requestedQuality,
         albumId: albumId,
         albumAudioId: albumAudioId,
         cancelToken: cancelToken,
@@ -1342,7 +1350,7 @@ class KugouApiClient {
       // 非标准音质请求失败（如听书章节只有 128k 免费部分，320 音质上游返回
       // 31863 no free part info / 502）→ 降级到标准音质重试一次。
       // 过滤已按 fail_process 判断可播，此处解决"可播但音质不可用"的播放失败。
-      if (downgrade && quality != KugouQuality.standard) {
+      if (downgrade && requestedQuality != KugouQuality.standard) {
         params['quality'] = KugouQuality.standard;
         json = await _get(
           KugouEndpoints.songUrl,
@@ -1380,10 +1388,10 @@ class KugouApiClient {
       final refreshed = await _tryRefreshToken();
       if (refreshed) {
         // refresh 后 vip_token 也会更新，重试 /song/url/new 一次
-        if (hasVipToken) {
+        if (canUsePrivUrl()) {
           final vipUrl = await _getSongUrlNew(
             hash,
-            quality: quality,
+            quality: requestedQuality,
             albumId: albumId,
             albumAudioId: albumAudioId,
             cancelToken: cancelToken,
@@ -1404,7 +1412,7 @@ class KugouApiClient {
           return KugouPlayUrl.fromJson(
             refreshedQuality is String && refreshedQuality.isNotEmpty
                 ? data
-                : {...data, 'quality': quality},
+                : {...data, 'quality': requestedQuality},
           );
         }
       }
@@ -1417,7 +1425,7 @@ class KugouApiClient {
       final failProcess = data['fail_process'];
       if (failProcess is List &&
           failProcess.contains('buy') &&
-          quality != KugouQuality.standard) {
+          requestedQuality != KugouQuality.standard) {
         if (downgrade) {
           // 降级到标准音质重新请求
           params['quality'] = KugouQuality.standard;
@@ -1446,7 +1454,7 @@ class KugouApiClient {
         return KugouPlayUrl.fromJson(
           serverQuality is String && serverQuality.isNotEmpty
               ? data
-              : {...data, 'quality': quality},
+              : {...data, 'quality': requestedQuality},
         );
       }
 
@@ -1557,7 +1565,8 @@ class KugouApiClient {
   /// 'viper_tape' → ['viper_tape', 'high', 'flac', '320', '128']
   /// （母带不可用时逐级回退；非 VIP 请求 viper_tape 失败也由本链兜底）
   static List<String> downgradeChain(String quality) {
-    switch (quality) {
+    final canonical = KugouQuality.normalizeCode(quality);
+    switch (canonical) {
       case KugouQuality.viperTape: // 'viper_tape'
         return [
           KugouQuality.viperTape,
@@ -1582,24 +1591,25 @@ class KugouApiClient {
       case KugouQuality.high: // '320'
         return [KugouQuality.high, KugouQuality.standard];
       default:
+        // 与上游 fallback_chain 一致：显式请求的其他已知档位先尝试自身，
+        // 再回到已验证的常规阶梯；未知值不臆造档位，只请求标准音质。
+        if (KugouQuality.labels.containsKey(canonical)) {
+          return [
+            canonical,
+            KugouQuality.hires,
+            KugouQuality.lossless,
+            KugouQuality.high,
+            KugouQuality.standard,
+          ];
+        }
         return [KugouQuality.standard];
     }
   }
 
   /// 音质档位排序，用于比较哪一次尝试的结果更好（static，便于单元测试）。
+  /// 数值对齐上游 SPECS.priority；未知档返回 -1。
   static int qualityRank(String q) {
-    switch (q) {
-      case KugouQuality.viperTape: // 'viper_tape'
-        return 4;
-      case KugouQuality.hires: // 'high'
-        return 3;
-      case KugouQuality.lossless: // 'flac'
-        return 2;
-      case KugouQuality.high: // '320'
-        return 1;
-      default: // '128'
-        return 0;
-    }
+    return KugouQuality.priorityOf(q);
   }
 
   /// 带自动降级的获取播放链接。
@@ -1653,17 +1663,19 @@ class KugouApiClient {
           }
           // quality 取服务端回写的实际音质，而不是请求值：
           // /song/url/new 的上游不接收 quality，用请求值会让 UI 虚标音质。
-          if (result.quality == q) {
-            return KugouPlayUrl(
-              url: result.url,
-              fileSize: result.fileSize,
-              bitRate: result.bitRate,
-              quality: q,
-              isTrial: false,
-            );
+          final actualQuality = KugouQuality.normalizeCode(result.quality);
+          final requestedQuality = KugouQuality.normalizeCode(q);
+          if (actualQuality == requestedQuality) {
+            // 之前某档若由证据推断出更高档（如请求 flac 得到 high），
+            // 不应被随后精确命中的较低档覆盖。
+            if (best != null &&
+                qualityRank(best.quality) > qualityRank(actualQuality)) {
+              return _resolvedPlayUrl(best);
+            }
+            return _resolvedPlayUrl(result, quality: requestedQuality);
           }
           if (best == null ||
-              qualityRank(result.quality) > qualityRank(best.quality)) {
+              qualityRank(actualQuality) > qualityRank(best.quality)) {
             best = result;
           }
         } catch (_) {
@@ -1672,13 +1684,7 @@ class KugouApiClient {
       }
 
       if (best != null) {
-        return KugouPlayUrl(
-          url: best.url,
-          fileSize: best.fileSize,
-          bitRate: best.bitRate,
-          quality: best.quality,
-          isTrial: false,
-        );
+        return _resolvedPlayUrl(best);
       }
 
       // 最后尝试带降级的 standard 请求（官方试听兜底会标记 isTrial，
@@ -1706,8 +1712,31 @@ class KugouApiClient {
   ///
   /// 320/128 等有损档位不在此列；VIP 高品质落盘只接受这一范围，避免把
   /// 降级后的有损音频误当作“无损”保存。
-  static bool isLosslessOrBetter(String quality) =>
-      qualityRank(quality) >= qualityRank(KugouQuality.lossless);
+  static bool isLosslessOrBetter(String quality) {
+    final canonical = KugouQuality.normalizeCode(quality);
+    // 对齐上游 SPECS.lossless：母带 / Hi-Res(high) / 无损(flac)。
+    // 不能只按 priority 比较：super、蝰蛇超清等优先级高于 high 但上游标为非无损档。
+    return canonical == KugouQuality.viperTape ||
+        canonical == KugouQuality.hires ||
+        canonical == KugouQuality.lossless;
+  }
+
+  /// 复制已解析的完整音频地址，保留上游判定证据与响度字段，
+  /// 只按需把 quality 规范为命中档位。
+  static KugouPlayUrl _resolvedPlayUrl(
+    KugouPlayUrl source, {
+    String? quality,
+  }) => KugouPlayUrl(
+    url: source.url,
+    fileSize: source.fileSize,
+    bitRate: source.bitRate,
+    quality: quality ?? source.quality,
+    isTrial: false,
+    volumeLufs: source.volumeLufs,
+    volumePeakDb: source.volumePeakDb,
+    volumeGainDb: source.volumeGainDb,
+    qualityInfo: source.qualityInfo,
+  );
 
   /// 为已登录且持有 `vip_token` 的账号解析最高可用的无损及以上音频地址。
   ///
@@ -1769,16 +1798,7 @@ class KugouApiClient {
       );
       return null;
     }
-    return KugouPlayUrl(
-      url: result.url,
-      fileSize: result.fileSize,
-      bitRate: result.bitRate,
-      quality: selected,
-      isTrial: false,
-      volumeLufs: result.volumeLufs,
-      volumePeakDb: result.volumePeakDb,
-      volumeGainDb: result.volumeGainDb,
-    );
+    return _resolvedPlayUrl(result, quality: selected);
   }
 
   /// 查询歌曲实际可用的音质集合。
@@ -4839,6 +4859,14 @@ class KugouApiClient {
     // 避免 Rust apicache 命中上一账号（切换账号后不更新）的旧缓存。
     final json = await _get(KugouEndpoints.userVipDetail, noCache: true);
     if (json == null) return null;
+    // v0.4.0：Standard 的 V3/V2 都失败时上游仍可能保留 data 并注入 status=0 的
+    // 摘要；不能把业务失败当成「确认未开通」。缺少 membership_summary 的异常
+    // 响应也按这一路失败处理，由 UI 显示「会员信息暂未同步」。
+    if (!isBizOk(json)) return null;
+    final rawData = json['data'];
+    if (rawData is! Map) return null;
+    final summary = rawData['membership_summary'];
+    if (summary is! Map || summary['is_member'] is! bool) return null;
     try {
       return KugouUserVipDetail.fromJson(json);
     } catch (e) {
